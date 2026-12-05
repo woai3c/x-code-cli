@@ -1,3 +1,9 @@
+## v0.6.4 (2026-12-05)
+
+### Bug Fixes
+
+- update fs-ext-extra-prebuilt version from 2.2.11 to 2.2.17 (fe2dd7a)
+
 ## v0.6.3 (2026-11-20)
 
 ### Features
