@@ -43,6 +43,14 @@ describe('TUI footer status bar (tok/s and trailing cwd)', () => {
         expect(speedIdx).toBeGreaterThan(ctxIdx)
         expect(cwdIdx).toBeGreaterThan(speedIdx)
 
+        // The reply and final tok/s render slightly before the spinner clears, and Enter on a slash command is
+        // silently ignored while it is still up. Wait for an idle prompt before submitting /clear.
+        await harness.waitForScreen(
+          (screen) => !screen.includes('esc to interrupt'),
+          'idle prompt after the turn',
+          10_000,
+        )
+
         // /clear resets session metrics (ctx + tok/s) while keeping model + trailing cwd.
         await submitInput(harness, '/clear')
         await harness.waitForScreen(
