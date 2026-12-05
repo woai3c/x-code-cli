@@ -51,7 +51,7 @@
     "execa": "^9.0.0",
     "fflate": "^0.8.3",
     "file-type": "^22.0.1",
-    "fs-ext-extra-prebuilt": "2.2.11",
+    "fs-ext-extra-prebuilt": "2.2.17",
     "jimp": "^1.6.1",
     "mammoth": "^1.12.0",
     "node-pty": "^1.1.0",

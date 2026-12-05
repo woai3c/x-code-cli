@@ -85,8 +85,8 @@ importers:
         specifier: ^1.17.0
         version: 1.17.0
       fs-ext-extra-prebuilt:
-        specifier: 2.2.11
-        version: 2.2.11
+        specifier: 2.2.17
+        version: 2.2.17
       node-pty:
         specifier: ^1.1.0
         version: 1.1.0
@@ -207,8 +207,8 @@ importers:
         specifier: ^22.0.1
         version: 22.0.1
       fs-ext-extra-prebuilt:
-        specifier: 2.2.11
-        version: 2.2.11
+        specifier: 2.2.17
+        version: 2.2.17
       jimp:
         specifier: ^1.6.1
         version: 1.6.1
@@ -2068,8 +2068,8 @@ packages:
     resolution: {integrity: sha512-Rx/WycZ60HOaqLKAi6cHRKKI7zxWbJ31MhntmtwMoaTeF7XFH9hhBp8vITaMidfljRQ6eYWCKkaTK+ykVJHP2A==}
     engines: {node: '>= 0.8'}
 
-  fs-ext-extra-prebuilt@2.2.11:
-    resolution: {integrity: sha512-uCD7z+RlNFvyYQ0rNK5FdhJVScuYrtNsY5PPFtpF1XcEAfHy06eYOu9vDNR4G1r/gq0BX9VyNU/2nhxy2tdQaA==}
+  fs-ext-extra-prebuilt@2.2.17:
+    resolution: {integrity: sha512-NtOTXTNJcpuVd4qGydGrVrxjv1vnijleIwb7rjaj7k/8tsTzm/1BvOkjTdH0ZbaGxnqTSPAiJ0fTkk5nTYrz3A==}
     engines: {node: '>= 8.0.0'}
 
   fsevents@2.3.3:
@@ -5264,7 +5264,7 @@ snapshots:
 
   fresh@2.0.0: {}
 
-  fs-ext-extra-prebuilt@2.2.11:
+  fs-ext-extra-prebuilt@2.2.17:
     dependencies:
       nan: 2.28.0
 
