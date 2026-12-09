@@ -1,3 +1,9 @@
+## v0.6.5 (2026-12-09)
+
+### Features
+
+- move project state to global storage and adapt footer cwd width (73ec3d4)
+
 ## v0.6.4 (2026-12-05)
 
 ### Bug Fixes
