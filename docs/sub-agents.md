@@ -82,7 +82,7 @@ task(subagent_type="explore", description="find all callers of formatDate",
 
 系统 prompt 会让模型在两条路径中选择：
 
-- 修改网页视觉效果后，默认可用的 `browserVisualCheck` 会在临时 tab 中打开本地 `localhost` 页面，只返回一张当前视口截图和简短的 console error 摘要。截图前后都会校验最终地址，外部重定向会被拒绝；随后按 Playwright 的稳定 Page 身份关闭本次临时 tab，并通过 MCP tab API 恢复原 tab。若关闭或恢复失败，结果会明确警告，不会静默声称清理成功。导航产生的无障碍树不会进入模型上下文；模型看完后，图片会在下一轮替换成短占位文本，避免重复计费。连续三次未修改代码的视觉检查会被熔断，修改文件后自动恢复。截图原始 base64 不会写入项目的 `.x-code/sessions/*.jsonl`；MCP 偶尔保存的文件只进入当前系统临时目录，由操作系统或缓存清理软件管理。
+- 修改网页视觉效果后，默认可用的 `browserVisualCheck` 会在临时 tab 中打开本地 `localhost` 页面，只返回一张当前视口截图和简短的 console error 摘要。截图前后都会校验最终地址，外部重定向会被拒绝；随后按 Playwright 的稳定 Page 身份关闭本次临时 tab，并通过 MCP tab API 恢复原 tab。若关闭或恢复失败，结果会明确警告，不会静默声称清理成功。导航产生的无障碍树不会进入模型上下文；模型看完后，图片会在下一轮替换成短占位文本，避免重复计费。连续三次未修改代码的视觉检查会被熔断，修改文件后自动恢复。截图原始 base64 不会写入会话记录 `~/.x-code/projects/<project-key>/sessions/*.jsonl`；MCP 偶尔保存的文件只进入当前系统临时目录，由操作系统或缓存清理软件管理。
 - 需要点击、输入、登录或多步操作时，才需要先开启 `/browser on`，再委派给 `browser` 子 agent。
 
 这是模型决策，不是每次 build 后必触发的确定性 hook，因此模型可能跳过。需要强校验时可以显式要求「做一次视觉检查」。

@@ -6,7 +6,7 @@
 // Two-scope model, mirroring mcp + skill subsystems:
 //
 //   user     ~/.x-code/settings.json
-//   project  <cwd>/.x-code/settings.local.json   (gitignored)
+//   project  ~/.x-code/projects/<project-key>/settings.local.json
 //
 // `'project'` reading a `.local.json` file is a slight naming quirk we
 // inherit from skills — it's a per-user override for one repo, not a
@@ -21,7 +21,8 @@
 // scope wins; a missing entry falls through.
 import path from 'node:path'
 
-import { XCODE_DIR, userXcodeDir } from '../utils/index.js'
+import { userXcodeDir } from '../utils/index.js'
+import { projectStorageDir } from '../utils/project-storage.js'
 import { mutateSettingsFile, readSettingsFile } from '../utils/settings-io.js'
 import type { PluginScope } from './types.js'
 
@@ -49,7 +50,7 @@ function enabledPluginsFrom(value: unknown): Record<string, boolean> {
 
 export function settingsPathForScope(scope: PluginScope, cwd: string = process.cwd()): string {
   if (scope === 'user') return path.join(userXcodeDir(), 'settings.json')
-  return path.join(cwd, XCODE_DIR, 'settings.local.json')
+  return path.join(projectStorageDir(cwd), 'settings.local.json')
 }
 
 async function readSettings(scope: PluginScope, cwd: string): Promise<PluginSettingsFile> {

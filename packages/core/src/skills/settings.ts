@@ -1,7 +1,7 @@
 // Skill settings — disabledSkills list per scope.
 //
 // User scope:     ~/.x-code/settings.json
-// Project scope:  <repo-root>/.x-code/settings.local.json (gitignored)
+// Project scope:  ~/.x-code/projects/<project-key>/settings.local.json
 //
 // Both files share the shape `{ disabledSkills?: string[] }`. A skill is
 // effectively disabled when its name appears in EITHER scope's list — we
@@ -11,7 +11,8 @@
 // on this list at startup, so toggle/remove takes effect on next launch.
 import path from 'node:path'
 
-import { XCODE_DIR, userXcodeDir } from '../utils/index.js'
+import { userXcodeDir } from '../utils/index.js'
+import { projectStorageDir } from '../utils/project-storage.js'
 import { mutateSettingsFile, readSettingsFile } from '../utils/settings-io.js'
 import { collectProjectSkillDirs } from './loader.js'
 
@@ -23,7 +24,7 @@ interface SkillSettings {
 
 export function skillSettingsPath(scope: SkillSettingsScope, cwd: string = process.cwd()): string {
   if (scope === 'user') return path.join(userXcodeDir(), 'settings.json')
-  return path.join(cwd, XCODE_DIR, 'settings.local.json')
+  return path.join(projectStorageDir(cwd), 'settings.local.json')
 }
 
 function disabledSkillsFrom(obj: Record<string, unknown>): string[] {

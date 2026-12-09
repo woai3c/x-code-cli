@@ -1,13 +1,9 @@
 // @x-code-cli/cli — Input history (Up/Down recall) backing store.
 //
-// Persisted form: `.x-code/history.jsonl`, one JSON object per line, append-
-// only. Project-local so two unrelated projects don't pollute each other's
-// recall — matches our existing convention (`.x-code/sessions/`,
-// `.x-code/plans/`, `.x-code/memory/`). Claude Code instead uses a single
-// global file with a `project:` field per entry; we chose the simpler
-// per-project file because (a) it sidesteps the cross-process flush queue +
-// lockfile dance their global file needs, and (b) it makes history feel like
-// the rest of `.x-code/` — gitignored, scoped, throwaway-with-the-project.
+// Persisted form: `~/.x-code/projects/<project-key>/history.jsonl`, one JSON
+// object per line, append-only. Scoped per project under the global X-Code
+// directory so unrelated projects don't pollute each other's recall and the
+// user's working tree stays clean.
 //
 // Startup reads only the tail of the file. Appends periodically compact an
 // oversized history through a temp-file + atomic rename so startup cost stays
@@ -23,12 +19,12 @@ import path from 'node:path'
 import { useEffect, useRef } from 'react'
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
 
-import { ensureProjectStorageDir } from '@x-code-cli/core'
+import { ensureProjectStorageDir, projectStorageDir } from '@x-code-cli/core'
 
 import type { PastedContents } from './paste-refs.js'
 import type { InputAction } from './reducer.js'
 
-const HISTORY_FILE = '.x-code/history.jsonl'
+const HISTORY_FILE = 'history.jsonl'
 const HISTORY_READ_BYTES = 1024 * 1024
 const HISTORY_COMPACT_BYTES = 2 * 1024 * 1024
 const HISTORY_COMPACT_MAX = 500
@@ -50,7 +46,7 @@ export interface InputHistoryEntry {
 }
 
 function historyPath(cwd: string): string {
-  return path.join(cwd, HISTORY_FILE)
+  return path.join(projectStorageDir(cwd), HISTORY_FILE)
 }
 
 /** Read up to HISTORY_MAX most-recent entries. Returned oldest-first so the

@@ -36,7 +36,8 @@ import type {
 } from '../tools/shell-session/types.js'
 import { isReadOnly, splitShellCommands } from '../tools/shell-utils.js'
 import type { AgentCallbacks, AgentOptions, LanguageModel, PermissionDecision } from '../types/index.js'
-import { XCODE_DIR, debugLog, isAbortError } from '../utils/index.js'
+import { debugLog, isAbortError } from '../utils/index.js'
+import { projectStorageDir } from '../utils/project-storage.js'
 import { runBrowserVisualCheck } from './browser/visual-check.js'
 import { createBuiltInToolHandlers } from './built-in-tool-handlers.js'
 import { isManagedMemoryAccess, isManagedMemoryMutation } from './context/managed-memory-boundary.js'
@@ -1270,11 +1271,12 @@ function enforcePlanModeBoundary(ctx: HandlerCtx): boolean {
 
   const target = typeof ctx.input.filePath === 'string' ? ctx.input.filePath : ''
   const planPath = ctx.state.currentPlanPath
-  const planRoot = path.join(ctx.state.projectCwd, XCODE_DIR, 'plans')
+  const projectStorageRoot = projectStorageDir(ctx.state.projectCwd)
+  const planRoot = path.join(projectStorageRoot, 'plans')
   if (
     !target ||
     !planPath ||
-    !isPathWithinProject(planRoot, ctx.state.projectCwd) ||
+    !isPathWithinProject(planRoot, projectStorageRoot) ||
     !isPathWithinProject(planPath, planRoot) ||
     !sameResolvedPath(path.resolve(ctx.state.projectCwd, target), planPath)
   ) {

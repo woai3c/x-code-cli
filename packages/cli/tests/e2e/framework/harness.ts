@@ -8,6 +8,8 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
+import { projectStorageDir } from '@x-code-cli/core'
+
 import type { RunCliOptions, RunResult, ToolCall } from './types.js'
 
 export interface HarnessConfig {
@@ -74,10 +76,11 @@ export async function runCliInDir(
 
   // Keep a short stability guard for providers that finish their final stream
   // callbacks immediately before print mode performs its awaited session save.
-  await waitForJsonlStable(path.join(cwd, '.x-code', 'sessions'))
+  const sessionsDir = path.join(projectStorageDir(cwd, path.join(cwd, '.x-code-home')), 'sessions')
+  await waitForJsonlStable(sessionsDir)
 
-  // Locate the freshest session jsonl in cwd/.x-code/sessions/
-  const sessionJsonlPath = await pickLatestSessionJsonl(path.join(cwd, '.x-code', 'sessions'))
+  // Locate the freshest session jsonl under the isolated X_CODE_HOME project storage
+  const sessionJsonlPath = await pickLatestSessionJsonl(sessionsDir)
   const parsed: ParsedSession = sessionJsonlPath
     ? await parseSessionJsonl(sessionJsonlPath)
     : { assistantText: '', toolCalls: [] }

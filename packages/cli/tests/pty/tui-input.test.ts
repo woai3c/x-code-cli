@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-import { loadSession } from '@x-code-cli/core'
+import { loadSession, projectStorageDir } from '@x-code-cli/core'
 
 import { GLYPH_PROMPT_ARROW } from '../../src/ui/render/terminal-glyphs.js'
 import { waitFor } from '../fixtures/cli-test-helpers.js'
@@ -149,7 +149,7 @@ describe('TUI input and lifecycle', () => {
         await harness.waitForText('xc --resume "doc branch"')
         await submitInput(harness, '/fork')
         // Both forks race the stalled turn; wait for both branch files.
-        const sessionDirectory = path.join(workspace.cwd, '.x-code', 'sessions')
+        const sessionDirectory = path.join(projectStorageDir(workspace.cwd, workspace.xcodeHome), 'sessions')
         let files: string[] = []
         for (let attempt = 0; attempt < 50; attempt++) {
           files = (await fs.readdir(sessionDirectory)).filter((file) => file.endsWith('.jsonl'))

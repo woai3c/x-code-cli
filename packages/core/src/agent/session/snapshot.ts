@@ -3,7 +3,8 @@
 // Backs the `/rewind` command. Each user-message turn produces a checkpoint
 // that captures the current state of every file in `state.filesModified`.
 // Content is deduplicated by sha256 blob — repeated files across checkpoints
-// occupy disk once. Per session, layout under .x-code/file-history/<sid>/:
+// occupy disk once. Per session, layout under
+// ~/.x-code/projects/<project-key>/file-history/<sid>/:
 //
 //   blobs/<sha256>           — content-addressed file contents (shared)
 //   checkpoints/<id>.json    — manifest mapping abs path -> blob hash | absent | skip
@@ -25,7 +26,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import { atomicWriteFile } from '../../utils/atomic-file.js'
-import { XCODE_DIR, fileExists, generateTimestampId } from '../../utils/index.js'
+import { fileExists, generateTimestampId } from '../../utils/index.js'
+import { projectStorageDir } from '../../utils/project-storage.js'
 import type { LoopState } from '../loop-state.js'
 
 const FILE_HISTORY_SUBDIR = 'file-history'
@@ -98,7 +100,7 @@ interface OriginManifest {
 }
 
 function historyDir(sessionId: string, cwd: string): string {
-  return path.join(cwd, XCODE_DIR, FILE_HISTORY_SUBDIR, sessionId)
+  return path.join(projectStorageDir(cwd), FILE_HISTORY_SUBDIR, sessionId)
 }
 
 function blobsDir(sessionId: string, cwd: string): string {
@@ -139,7 +141,7 @@ async function statSafe(p: string): Promise<StatOutcome> {
 async function writeBlobIfMissing(sessionId: string, hash: string, content: Buffer, cwd: string): Promise<void> {
   const p = blobPath(sessionId, hash, cwd)
   if (await fileExists(p)) return
-  await fs.mkdir(path.dirname(p), { recursive: true })
+  await fs.mkdir(path.dirname(p), { recursive: true, mode: 0o700 })
   await fs.writeFile(p, content)
 }
 
@@ -318,7 +320,7 @@ async function createCheckpointUnlocked(
   if (signal?.aborted) return null
 
   try {
-    await fs.mkdir(checkpointsDir(state.sessionId, cwd), { recursive: true })
+    await fs.mkdir(checkpointsDir(state.sessionId, cwd), { recursive: true, mode: 0o700 })
   } catch {
     return null
   }

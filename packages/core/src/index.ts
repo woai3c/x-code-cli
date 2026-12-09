@@ -242,7 +242,7 @@ export { XCODE_DIR, debugLog, errorMessage, setPluginDebugMirror, userXcodeDir }
 export { LruCache } from './utils/lru-cache.js'
 export { knownMediaTypeFor } from './utils/media-type.js'
 export { extractText } from './utils/message-helpers.js'
-export { ensureProjectStorageDir } from './utils/project-storage.js'
+export { ensureProjectStorageDir, projectStorageDir } from './utils/project-storage.js'
 
 // Knowledge
 export { buildKnowledgeContext } from './knowledge/loader.js'

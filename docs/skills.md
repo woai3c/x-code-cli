@@ -78,7 +78,7 @@ X-Code 优先采用跨 Agent 通用标准 `.agents/skills`，同时自动兼容�
 
 - **Git 仓库目录链回溯**：在 Git 仓库子目录（如 monorepo 的 `packages/cli`）启动 `xc` 时，会从仓库根目录（`.git` 所在目录）逐层扫描到当前目录，子目录同名 skill 覆盖上层目录。
 - **同名覆盖优先级**：跨层 **项目 > Plugin > 用户**；同一层内 **`.agents` > `.x-code` > `.claude`**。
-- `.x-code/` 目录仅用于存放 X-Code 独有配置与运行态（如 `settings.local.json`）；团队共享 skill 可直接提交到 `.agents/skills/`，或发布成 plugin（见 [plugins.md](./plugins.md)）。
+- 项目级运行态与个人本地配置（`settings.local.json`、sessions、plans、history 等）存放在 `~/.x-code/projects/<project-key>/`，不会在当前项目目录生成 `.x-code/`；团队共享 skill 可直接提交到 `.agents/skills/`，或发布成 plugin（见 [plugins.md](./plugins.md)）。
 
 > **Windows 路径**：`~/` 在 Windows 上对应 `%USERPROFILE%\`，下文不再重复。
 
@@ -127,7 +127,7 @@ description: 用于检查 React Hook 调用是否符合 rules-of-hooks
 启用状态写到对应 scope 的 settings：
 
 - user → `~/.x-code/settings.json` 的 `disabledSkills` 数组
-- project → `<cwd>/.x-code/settings.local.json` 的 `disabledSkills` 数组
+- project → `~/.x-code/projects/<project-key>/settings.local.json` 的 `disabledSkills` 数组
 
 两个列表取并集——任一 scope 禁用则禁用。
 

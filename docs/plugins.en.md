@@ -143,10 +143,10 @@ track this as a known limitation today.
 A plugin's enable flag lives in one of two scopes — same convention as
 skills (see `packages/core/src/skills/settings.ts`):
 
-| Scope     | File                                | Notes                                    |
-| --------- | ----------------------------------- | ---------------------------------------- |
-| `user`    | `~/.x-code/settings.json`           | Default for `xc plugin enable\|disable`. |
-| `project` | `<cwd>/.x-code/settings.local.json` | Per-user, gitignored. Overrides `user`.  |
+| Scope     | File                                                   | Notes                                             |
+| --------- | ------------------------------------------------------ | ------------------------------------------------- |
+| `user`    | `~/.x-code/settings.json`                              | Default for `xc plugin enable\|disable`.          |
+| `project` | `~/.x-code/projects/<project-key>/settings.local.json` | Per-user override for one repo. Overrides `user`. |
 
 The shape inside each file:
 

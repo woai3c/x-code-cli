@@ -113,10 +113,10 @@ xc plugin install <source>
 
 启用状态可写到两个 scope（与 skills、mcp 同约定）：
 
-| Scope     | 路径                                | 说明                                     |
-| --------- | ----------------------------------- | ---------------------------------------- |
-| `user`    | `~/.x-code/settings.json`           | `xc plugin enable\|disable` 的默认 scope |
-| `project` | `<cwd>/.x-code/settings.local.json` | per-user 在该 repo 的覆盖，gitignored    |
+| Scope     | 路径                                                   | 说明                                                      |
+| --------- | ------------------------------------------------------ | --------------------------------------------------------- |
+| `user`    | `~/.x-code/settings.json`                              | `xc plugin enable\|disable` 的默认 scope                  |
+| `project` | `~/.x-code/projects/<project-key>/settings.local.json` | per-user 在该 repo 的覆盖（存于全局缓存目录，不写入项目） |
 
 显式选定 scope 用 `--scope`：
 

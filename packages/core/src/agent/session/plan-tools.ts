@@ -49,7 +49,10 @@ export async function handleExitPlanMode(
   }
   const planPath =
     state.currentPlanPath ??
-    makePlanFilePath(lastUserMessageText(state.messages), { slug: state.taskSlug || undefined })
+    makePlanFilePath(lastUserMessageText(state.messages), {
+      slug: state.taskSlug || undefined,
+      cwd: state.projectCwd,
+    })
   state.currentPlanPath = planPath
   const planOverride = (input.plan as string | undefined)?.trim()
   let planBody = planOverride ?? ''

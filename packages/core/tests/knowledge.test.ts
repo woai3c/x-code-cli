@@ -8,6 +8,21 @@ import { MemoryService } from '../src/knowledge/memory/service.js'
 import { makeMemoryRoot, memoryConfig, topicMarkdown, writeTopic } from './memory-test-helpers.js'
 
 describe('Memory v2 knowledge source', () => {
+  let originalXcodeHome: string | undefined
+  let sandboxHome: string
+
+  beforeEach(async () => {
+    originalXcodeHome = process.env.X_CODE_HOME
+    sandboxHome = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-knowledge-home-'))
+    process.env.X_CODE_HOME = sandboxHome
+  })
+
+  afterEach(async () => {
+    if (originalXcodeHome === undefined) delete process.env.X_CODE_HOME
+    else process.env.X_CODE_HOME = originalXcodeHome
+    await fs.rm(sandboxHome, { recursive: true, force: true })
+  })
+
   it('initializes an empty v2 store without reading legacy auto.md', async () => {
     const root = await makeMemoryRoot()
     await fs.writeFile(path.join(root, 'auto.md'), 'legacy content that must be ignored', 'utf-8')

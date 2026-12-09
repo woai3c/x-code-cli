@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
+import { projectStorageDir } from '@x-code-cli/core'
+
 import { createTestWorkspace } from '../fixtures/cli-test-helpers.js'
 import type { TestWorkspace } from '../fixtures/cli-test-helpers.js'
 import { startFakeProvider } from '../fixtures/fake-provider-server.js'
@@ -36,7 +38,7 @@ async function saveFailureArtifacts(name: string, context: TuiTestContext): Prom
     fs.writeFile(path.join(artifactDir, 'terminal.raw.txt'), context.harness.raw(), 'utf-8'),
     fs.writeFile(path.join(artifactDir, 'screen.txt'), context.harness.text(), 'utf-8'),
   ])
-  const sessionDir = path.join(context.workspace.cwd, '.x-code', 'sessions')
+  const sessionDir = path.join(projectStorageDir(context.workspace.cwd, context.workspace.xcodeHome), 'sessions')
   await fs.cp(sessionDir, path.join(artifactDir, 'sessions'), { recursive: true }).catch(() => undefined)
   return artifactDir
 }

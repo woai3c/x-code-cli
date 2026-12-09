@@ -5,11 +5,14 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
+import { settingsPathForScope } from '../src/plugins/enable-state.js'
 import { installPlugin } from '../src/plugins/installer.js'
 import { buildPluginIntegration } from '../src/plugins/integration.js'
 import { loadAllPlugins } from '../src/plugins/loader.js'
 
 let originalPluginsDir: string | undefined
+let originalXcodeHome: string | undefined
+let tempXcodeHome: string | undefined
 
 async function writeFileAt(file: string, body: string): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true })
@@ -18,13 +21,22 @@ async function writeFileAt(file: string, body: string): Promise<void> {
 
 beforeEach(async () => {
   originalPluginsDir = process.env.XC_PLUGINS_DIR
+  originalXcodeHome = process.env.X_CODE_HOME
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-plugins-int-test-'))
+  tempXcodeHome = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-plugins-int-home-'))
   process.env.XC_PLUGINS_DIR = tmp
+  process.env.X_CODE_HOME = tempXcodeHome
 })
 
-afterEach(() => {
+afterEach(async () => {
   if (originalPluginsDir === undefined) delete process.env.XC_PLUGINS_DIR
   else process.env.XC_PLUGINS_DIR = originalPluginsDir
+  if (originalXcodeHome === undefined) delete process.env.X_CODE_HOME
+  else process.env.X_CODE_HOME = originalXcodeHome
+  if (tempXcodeHome) {
+    await fs.rm(tempXcodeHome, { recursive: true, force: true })
+    tempXcodeHome = undefined
+  }
 })
 
 describe('buildPluginIntegration', () => {
@@ -226,10 +238,7 @@ describe('buildPluginIntegration', () => {
 
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-int-cwd-'))
     // Disable the plugin via project settings
-    await writeFileAt(
-      path.join(cwd, '.x-code', 'settings.local.json'),
-      JSON.stringify({ enabledPlugins: { 'demo@local': false } }),
-    )
+    await writeFileAt(settingsPathForScope('project', cwd), JSON.stringify({ enabledPlugins: { 'demo@local': false } }))
 
     const out = await buildPluginIntegration(await loadAllPlugins({ cwd }))
     expect(out.mcpServers).toEqual({})

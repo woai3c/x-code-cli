@@ -125,7 +125,7 @@ Input matchers accept literal values, `RegExp`, predicates, and nested partials.
 
 Print mode writes raw model text to stdout — no structured markers, no tool
 boundaries. After the CLI exits we read the freshest jsonl under
-`<tmpDir>/.x-code/sessions/`, which encodes every assistant tool-call and
+`<tmpDir>/.x-code-home/projects/<project-key>/sessions/`, which encodes every assistant tool-call and
 tool-result as structured `{ t: 'msg', message: {...} }` entries. This survives
 UI changes and is much easier to assert against.
 

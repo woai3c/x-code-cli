@@ -5,6 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { projectStorageDir } from '@x-code-cli/core'
+
 import type { FakeProvider } from './fake-provider-server.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -182,8 +184,11 @@ export async function waitFor(
   }
 }
 
-export async function readSessionJsonl(cwd: string): Promise<unknown[]> {
-  const dir = path.join(cwd, '.x-code', 'sessions')
+export async function readSessionJsonl(
+  cwd: string,
+  xcodeHome: string = path.join(cwd, '.x-code-home'),
+): Promise<unknown[]> {
+  const dir = path.join(projectStorageDir(cwd, xcodeHome), 'sessions')
   const names = (await fs.readdir(dir)).filter((name) => name.endsWith('.jsonl')).sort()
   if (names.length === 0) throw new Error(`No session JSONL found under ${dir}`)
   const raw = await fs.readFile(path.join(dir, names.at(-1)!), 'utf-8')

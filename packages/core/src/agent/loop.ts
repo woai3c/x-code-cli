@@ -903,7 +903,7 @@ export async function agentLoop(
   // session-wide slug so non-ASCII task text still gets a readable
   // filename instead of timestamp-only.
   if (state.permissionMode === 'plan' && !state.currentPlanPath) {
-    state.currentPlanPath = makePlanFilePath(taskText, { slug: state.taskSlug })
+    state.currentPlanPath = makePlanFilePath(taskText, { slug: state.taskSlug, cwd: state.projectCwd })
   }
 
   // Write the session header to its timestamp-named jsonl file (idempotent
@@ -914,7 +914,7 @@ export async function agentLoop(
   // breaking loadSession's assumption that the header is always the first
   // entry. appendHeader's I/O is internally catch-safe (appendRawLines
   // swallows FS errors) so this won't throw.
-  await appendHeader(state, options.modelId, taskTextForMeta || taskText)
+  await appendHeader(state, options.modelId, taskTextForMeta || taskText, state.projectCwd)
 
   const compressionThreshold = getCompressionThreshold(options.modelId)
 

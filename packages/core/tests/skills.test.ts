@@ -550,26 +550,25 @@ describe('reloadSkillRegistry', () => {
 describe('skill settings', () => {
   let originalHome: string | undefined
   let originalCwd: string
+  let sandboxHome: string
 
-  beforeEach(() => {
+  beforeEach(async () => {
     originalHome = process.env.X_CODE_HOME
     originalCwd = process.cwd()
+    sandboxHome = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-settings-home-'))
+    process.env.X_CODE_HOME = sandboxHome
   })
 
-  afterEach(() => {
+  afterEach(async () => {
     if (originalHome === undefined) delete process.env.X_CODE_HOME
     else process.env.X_CODE_HOME = originalHome
     process.chdir(originalCwd)
+    await fs.rm(sandboxHome, { recursive: true, force: true })
   })
 
-  it('union of user + project disabled lists', async () => {
+  it('union of user + project disabled lists without creating <cwd>/.x-code', async () => {
     const { setSkillDisabled, loadDisabledSkillsSet } = await import('../src/skills/settings.js')
-    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-settings-test-home-'))
     const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-settings-test-proj-'))
-    // utils.ts caches USER_XCODE_DIR at module-eval time, so X_CODE_HOME
-    // alone won't redirect the user-scope path here. We chdir into a temp
-    // project dir to point the project scope at a fresh location; the
-    // user-scope path lives wherever utils.ts resolved it on first import.
     process.chdir(projectDir)
 
     await setSkillDisabled('alpha', 'project', true)
@@ -577,6 +576,7 @@ describe('skill settings', () => {
     const disabled = await loadDisabledSkillsSet()
     expect(disabled.has('alpha')).toBe(true)
     expect(disabled.has('beta')).toBe(true)
+    await expect(fs.access(path.join(projectDir, '.x-code'))).rejects.toThrow()
   })
 
   it('setSkillDisabled returns noop when state already matches', async () => {
@@ -617,13 +617,21 @@ describe('skill settings', () => {
 
 describe('createSkillRegistry', () => {
   let originalCwd: string
+  let originalHome: string | undefined
+  let sandboxHome: string
 
-  beforeEach(() => {
+  beforeEach(async () => {
     originalCwd = process.cwd()
+    originalHome = process.env.X_CODE_HOME
+    sandboxHome = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-registry-home-'))
+    process.env.X_CODE_HOME = sandboxHome
   })
 
-  afterEach(() => {
+  afterEach(async () => {
     process.chdir(originalCwd)
+    if (originalHome === undefined) delete process.env.X_CODE_HOME
+    else process.env.X_CODE_HOME = originalHome
+    await fs.rm(sandboxHome, { recursive: true, force: true })
   })
 
   it('reads skills from disk, applies project-scope disable, and filters list/names/get', async () => {
@@ -644,11 +652,6 @@ describe('createSkillRegistry', () => {
     ])
     process.env.XC_SKILLS_DIR = skillsDir
 
-    // Project-scope settings live under cwd/.x-code/settings.local.json.
-    // Chdir to a fresh temp dir so we don't pollute the real repo or the
-    // user's home (utils.ts caches USER_XCODE_DIR at import time, so we
-    // can't redirect user scope here — project scope is sufficient
-    // because XC_SKILLS_DIR also tags loaded skills as source='project').
     const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-registry-int-'))
     process.chdir(projectDir)
     const settingsFile = skillSettingsPath('project')

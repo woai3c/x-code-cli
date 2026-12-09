@@ -1,6 +1,6 @@
 // @x-code-cli/core — Per-session JSONL transcript store.
 //
-// One file per session: `.x-code/sessions/<sessionId>.jsonl`.
+// One file per session: `~/.x-code/projects/<project-key>/sessions/<sessionId>.jsonl`.
 // The file is append-only; everything we record about a session — header,
 // each ModelMessage, periodic token-usage snapshots, compaction boundaries,
 // abort markers — lives as one JSON object per line.
@@ -32,9 +32,9 @@ import type {
   TokenUsage,
   TrackedModelMessage,
 } from '../../types/index.js'
-import { XCODE_DIR, generateTimestampId } from '../../utils/index.js'
+import { generateTimestampId } from '../../utils/index.js'
 import { extractText } from '../../utils/message-helpers.js'
-import { ensureProjectStorageDir } from '../../utils/project-storage.js'
+import { ensureProjectStorageDir, projectStorageDir } from '../../utils/project-storage.js'
 import { scanCacheMisses } from '../cache-stats.js'
 import type { CacheMissSummary, ProviderTurnUsage } from '../cache-stats.js'
 import type { GoalInput, GoalState, GoalVerificationResult } from '../goal/types.js'
@@ -59,7 +59,7 @@ const OMITTED_VISUAL_CHECK_IMAGE = '[browserVisualCheck screenshot omitted from 
 const BINARY_TOOL_OUTPUT_TYPES = new Set(['file', 'file-data', 'image', 'image-data', 'media'])
 
 function sessionsDir(cwd: string = process.cwd()): string {
-  return path.join(cwd, XCODE_DIR, SESSIONS_SUBDIR)
+  return path.join(projectStorageDir(cwd), SESSIONS_SUBDIR)
 }
 
 /** Build the on-disk filename for a session. New sessions use only their

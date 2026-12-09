@@ -45,22 +45,31 @@ import {
   pickLatestSession,
 } from '../src/agent/session/session-store.js'
 import { accumulateUsage, normalizeLanguageModelUsage } from '../src/agent/usage.js'
+import { projectStorageDir } from '../src/utils/project-storage.js'
 
 let tempDir: string
+let tempHome: string
 let originalCwd: string
+let originalXcodeHome: string | undefined
 const itPosix = it.runIf(process.platform !== 'win32')
 
 beforeEach(() => {
-  // Each test gets a clean tmp cwd so jsonl writes don't pollute the
-  // dev's actual repo (`.x-code/sessions/` is at process.cwd()).
+  // Each test gets a clean tmp cwd + X_CODE_HOME so jsonl writes stay isolated
+  // from both the repo and the developer's real ~/.x-code/projects/.
   tempDir = mkdtempSync(join(tmpdir(), 'xc-session-store-'))
+  tempHome = mkdtempSync(join(tmpdir(), 'xc-session-home-'))
   originalCwd = process.cwd()
+  originalXcodeHome = process.env.X_CODE_HOME
+  process.env.X_CODE_HOME = tempHome
   process.chdir(tempDir)
 })
 
 afterEach(() => {
   process.chdir(originalCwd)
+  if (originalXcodeHome === undefined) delete process.env.X_CODE_HOME
+  else process.env.X_CODE_HOME = originalXcodeHome
   rmSync(tempDir, { recursive: true, force: true })
+  rmSync(tempHome, { recursive: true, force: true })
 })
 
 describe('session-store: filename derivation', () => {
@@ -791,7 +800,7 @@ describe('session-store: malformed input', () => {
   })
 
   it('returns null when the file has no parseable header', async () => {
-    const sessionsDir = join(tempDir, '.x-code', 'sessions')
+    const sessionsDir = join(projectStorageDir(tempDir), 'sessions')
     const filePath = join(sessionsDir, 'orphan.jsonl')
     await writeFile(filePath, '{"t":"msg","message":{"role":"user","content":"x"},"ts":"now"}\n', { flag: 'wx' }).catch(
       async () => {

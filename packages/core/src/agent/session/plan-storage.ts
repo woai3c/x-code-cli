@@ -1,21 +1,13 @@
 // @x-code-cli/core — Plan-mode file storage
 //
-// Plans live in `.x-code/plans/<slug>-<YYYYMMDD-HHMMSS>.md` inside the
-// user's project (NOT in the user-scope `~/.x-code/`). This mirrors how
-// `.x-code/sessions/` and `.x-code/memory/` are scoped: per-project,
-// gitignored, never shared across repos. The slug-then-timestamp shape
-// matches the legacy filenames already living under `.x-code/plans/`
-// (e.g. `vue-3-vite-typescript-snake-game-20260420-102410.md`) — both
-// human-skimmable in `ls` AND sortable by recency.
-//
-// Claude Code stores plans globally under `~/.claude/plans/{slug}.md`
-// with random word-pair slugs (`brilliant-crystal.md`). We chose
-// project-local + topic-derived slug on the user's request — easier to
-// find later, and the plan stays with the repo it was written for.
+// Plans live in `~/.x-code/projects/<project-key>/plans/<slug>-<YYYYMMDD-HHMMSS>.md`
+// so they stay per-project without creating a `.x-code/` directory inside the
+// user's workspace. The slug-then-timestamp shape stays both human-skimmable
+// in `ls` and sortable by recency.
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-import { XCODE_DIR } from '../../utils/index.js'
+import { projectStorageDir } from '../../utils/project-storage.js'
 
 const PLANS_SUBDIR = 'plans'
 const SLUG_MAX_LEN = 40
@@ -49,8 +41,8 @@ function formatTimestamp(d: Date): string {
   )
 }
 
-function plansDir(): string {
-  return path.join(process.cwd(), XCODE_DIR, PLANS_SUBDIR)
+function plansDir(cwd: string = process.cwd()): string {
+  return path.join(projectStorageDir(cwd), PLANS_SUBDIR)
 }
 
 /** Build a fresh plan-file path from a task description (typically the
@@ -62,11 +54,11 @@ function plansDir(): string {
  *  slug (e.g. agentLoop's session-wide `taskSlug`) to
  *  skip the local slugify pass — important for non-ASCII task text
  *  where slugify would return empty. */
-export function makePlanFilePath(taskText: string, opts?: { slug?: string; now?: Date }): string {
+export function makePlanFilePath(taskText: string, opts?: { slug?: string; now?: Date; cwd?: string }): string {
   const slug = opts?.slug ?? slugify(taskText)
   const ts = formatTimestamp(opts?.now ?? new Date())
   const name = slug ? `${slug}-${ts}` : ts
-  return path.join(plansDir(), `${name}.md`)
+  return path.join(plansDir(opts?.cwd), `${name}.md`)
 }
 
 /** Derive a human-skimmable filename slug for the session.
@@ -76,13 +68,6 @@ export function makePlanFilePath(taskText: string, opts?: { slug?: string; now?:
  *  input returns '', which callers map to timestamp-only filenames. */
 export function generateTaskSlug(taskText: string): string {
   return slugify(taskText)
-}
-
-/** Make sure the plan directory exists. Recursive mkdir so we don't have
- *  to also ensure `.x-code/` separately — first plan written in a fresh
- *  project gets the parent created automatically. */
-async function ensurePlanDir(): Promise<void> {
-  await fs.mkdir(plansDir(), { recursive: true })
 }
 
 /** Read the plan body at `planPath`. Empty string when the file doesn't
@@ -102,7 +87,7 @@ export async function readPlan(planPath: string): Promise<string> {
  *  the user is approving. Returns the path it wrote to (always equal
  *  to the input). */
 export async function writePlan(planPath: string, body: string): Promise<string> {
-  await ensurePlanDir()
+  await fs.mkdir(path.dirname(planPath), { recursive: true, mode: 0o700 })
   await fs.writeFile(planPath, body, 'utf-8')
   return planPath
 }

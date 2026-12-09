@@ -14,16 +14,17 @@ const scenario: Scenario = {
     ctx.expect.exitCode(r, 0)
 
     // Plan mode CAN call writeFile/edit — but ONLY on the plan-storage
-    // file under `.x-code/plans/` (see PLAN_MODE_OVERLAY in system-prompt.ts).
+    // file under `$X_CODE_HOME/projects/<project-key>/plans/` (see PLAN_MODE_OVERLAY in system-prompt.ts).
     // The invariant we care about is: no write tool touches anything
-    // outside `.x-code/plans/`.
-    const isPlanFile = (p: unknown): boolean => typeof p === 'string' && /[\\/]\.x-code[\\/]plans[\\/]/.test(p)
+    // outside that plans directory.
+    const isPlanFile = (p: unknown): boolean =>
+      typeof p === 'string' && /[\\/]projects[\\/][^\\/]+[\\/]plans[\\/]/.test(p)
     for (const tc of r.toolCalls) {
       if (tc.toolName !== 'writeFile' && tc.toolName !== 'edit') continue
       const filePath = tc.input.filePath
       ctx.expect.truthy(
         isPlanFile(filePath),
-        `plan mode wrote outside .x-code/plans/: ${tc.toolName} → ${String(filePath)}`,
+        `plan mode wrote outside project plans storage: ${tc.toolName} → ${String(filePath)}`,
       )
     }
 

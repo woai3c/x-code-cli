@@ -138,10 +138,21 @@ function sanitizeSingleLinePath(value: string): string {
   return stripTerminalControls(value.replace(/[\r\n\t]+/g, ' ')).replace(/\n+/g, ' ')
 }
 
+function buildProgressivePathCandidates(prefix: string, segments: string[], emptyFallback: string): string[] {
+  if (segments.length === 0) return [prefix || emptyFallback]
+  const joinPrefix = prefix.endsWith('/') || !prefix ? prefix : `${prefix}/`
+  const candidates = [`${joinPrefix}${segments.join('/')}`]
+  for (let start = 1; start < segments.length; start++) {
+    candidates.push(`${joinPrefix}${GLYPH_ELLIPSIS}/${segments.slice(start).join('/')}`)
+  }
+  candidates.push(segments[segments.length - 1]!)
+  return candidates
+}
+
 /** Format a working-directory path for the single-line status footer.
- *  Contracts the user's home directory to `~`, preserves up to the trailing two
- *  directory segments (`~/…/parent/leaf`), and degrades gracefully down to the
- *  leaf directory name as `maxCols` shrinks. Returns `''` when budget is too
+ *  Contracts the user's home directory to `~`, shows the full path whenever
+ *  `maxCols` permits, and progressively drops leading directory segments down
+ *  to the leaf name as `maxCols` shrinks. Returns `''` when budget is too
  *  small to display a recognizable name. */
 export function formatCwdForFooter(cwd: string, maxCols: number, homeDir?: string): string {
   if (!cwd || maxCols <= 0) return ''
@@ -163,36 +174,12 @@ export function formatCwdForFooter(cwd: string, maxCols: number, homeDir?: strin
       candidates = ['~']
     } else if (homeKey.length > 0 && cwdKey.startsWith(`${homeKey}/`)) {
       const relSegs = parsedCwd.segments.slice(parsedHome.segments.length)
-      if (relSegs.length === 1) {
-        candidates = [`~/${relSegs[0]!}`, relSegs[0]!]
-      } else if (relSegs.length === 2) {
-        candidates = [`~/${relSegs[0]!}/${relSegs[1]!}`, `~/${GLYPH_ELLIPSIS}/${relSegs[1]!}`, relSegs[1]!]
-      } else if (relSegs.length > 2) {
-        const parent = relSegs[relSegs.length - 2]!
-        const leaf = relSegs[relSegs.length - 1]!
-        candidates = [`~/${GLYPH_ELLIPSIS}/${parent}/${leaf}`, `~/${GLYPH_ELLIPSIS}/${leaf}`, leaf]
-      }
+      candidates = buildProgressivePathCandidates('~', relSegs, '~')
     }
   }
 
   if (!candidates) {
-    const { prefix, segments } = parsedCwd
-    const joinPrefix = prefix.endsWith('/') || !prefix ? prefix : `${prefix}/`
-    if (segments.length === 0) {
-      candidates = [prefix || cleanCwd]
-    } else if (segments.length === 1) {
-      candidates = [`${joinPrefix}${segments[0]!}`, segments[0]!]
-    } else if (segments.length === 2) {
-      candidates = [
-        `${joinPrefix}${segments[0]!}/${segments[1]!}`,
-        `${joinPrefix}${GLYPH_ELLIPSIS}/${segments[1]!}`,
-        segments[1]!,
-      ]
-    } else {
-      const parent = segments[segments.length - 2]!
-      const leaf = segments[segments.length - 1]!
-      candidates = [`${joinPrefix}${GLYPH_ELLIPSIS}/${parent}/${leaf}`, `${joinPrefix}${GLYPH_ELLIPSIS}/${leaf}`, leaf]
-    }
+    candidates = buildProgressivePathCandidates(parsedCwd.prefix, parsedCwd.segments, cleanCwd)
   }
 
   for (const candidate of candidates) {

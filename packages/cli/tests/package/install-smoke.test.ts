@@ -599,10 +599,12 @@ describe('published CLI tarball', () => {
     }
   })
 
-  it('keeps first-run state inside the isolated project and X_CODE_HOME', async () => {
+  it('keeps first-run state inside X_CODE_HOME without creating <cwd>/.x-code or modifying .gitignore', async () => {
     const provider = await startFakeProvider([{ type: 'completion', text: 'first-run-ok' }])
     const workspace = await createTestWorkspace('xc-first-run-中文 space-')
     try {
+      const gitignorePath = path.join(workspace.cwd, '.gitignore')
+      await fs.writeFile(gitignorePath, 'node_modules\n', 'utf-8')
       const beforeRepoFiles = await listFilesRecursively(path.join(REPO_ROOT, 'packages', 'cli', 'src'))
       const result = await command(
         process.execPath,
@@ -615,8 +617,11 @@ describe('published CLI tarball', () => {
       expect(result.exitCode).toBe(0)
       expect(result.stderr).not.toMatch(/module not found|ERR_MODULE_NOT_FOUND/i)
       expect(afterRepoFiles).toEqual(beforeRepoFiles)
-      expect(workspaceFiles.some((name) => name.startsWith('.x-code-home/'))).toBe(true)
-      expect(workspaceFiles.some((name) => name.startsWith('.x-code/sessions/'))).toBe(true)
+      expect(
+        workspaceFiles.some((name) => name.startsWith('.x-code-home/projects/') && name.includes('/sessions/')),
+      ).toBe(true)
+      expect(workspaceFiles.some((name) => name.startsWith('.x-code/'))).toBe(false)
+      await expect(fs.readFile(gitignorePath, 'utf-8')).resolves.toBe('node_modules\n')
     } finally {
       await provider.close()
       await workspace.cleanup()

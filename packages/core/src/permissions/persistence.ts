@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { XCODE_DIR, debugLog } from '../utils/index.js'
+import { debugLog } from '../utils/index.js'
+import { projectStorageDir } from '../utils/project-storage.js'
 import type { AllowRule } from './session-store.js'
 
 const PERMISSIONS_VERSION = 2
@@ -54,7 +55,7 @@ function parseVersionTwoRule(value: unknown): AllowRule | null {
 }
 
 function getPermissionsPath(cwd: string): string {
-  return path.join(cwd, XCODE_DIR, 'local', 'permissions.json')
+  return path.join(projectStorageDir(cwd), 'permissions.json')
 }
 
 export function readPersistedRules(cwd: string): AllowRule[] {
@@ -88,7 +89,7 @@ export function readPersistedRules(cwd: string): AllowRule[] {
 }
 
 /**
- * Persist a new rule to `.x-code/local/permissions.json`.
+ * Persist a new rule to `~/.x-code/projects/<project-key>/permissions.json`.
  * Creates the file if it doesn't exist and migrates legacy string rules to v2.
  */
 export function persistRule(cwd: string, rule: AllowRule): void {
@@ -109,10 +110,6 @@ export function persistRule(cwd: string, rule: AllowRule): void {
   }
 
   const dir = path.dirname(filePath)
-  fs.mkdirSync(dir, { recursive: true })
-  const gitignorePath = path.join(dir, '.gitignore')
-  if (!fs.existsSync(gitignorePath)) {
-    fs.writeFileSync(gitignorePath, '*\n', 'utf-8')
-  }
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   fs.writeFileSync(filePath, JSON.stringify({ version: PERMISSIONS_VERSION, allow: rules }, null, 2) + '\n', 'utf-8')
 }

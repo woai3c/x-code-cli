@@ -43,25 +43,32 @@ import {
   getDiffStatsForCheckpoint,
   restoreCheckpoint,
 } from '../src/agent/session/snapshot.js'
-import { XCODE_DIR } from '../src/utils/index.js'
+import { projectStorageDir } from '../src/utils/project-storage.js'
 
 // ── Setup ───────────────────────────────────────────────────────────────
 
 let tempDir: string
+let tempHome: string
 let originalCwd: string
+let originalXcodeHome: string | undefined
 
 beforeEach(() => {
-  // chdir into a fresh tempdir so session-store writes (which use process.cwd())
-  // and our explicit-cwd snapshot calls land in the same isolated tree. Matches
-  // the pattern in session-store.test.ts.
+  // Isolate both cwd and X_CODE_HOME so session + file-history writes never
+  // touch the repo or the developer's real ~/.x-code/projects/.
   tempDir = mkdtempSync(path.join(tmpdir(), 'xc-snapshot-'))
+  tempHome = mkdtempSync(path.join(tmpdir(), 'xc-snapshot-home-'))
   originalCwd = process.cwd()
+  originalXcodeHome = process.env.X_CODE_HOME
+  process.env.X_CODE_HOME = tempHome
   process.chdir(tempDir)
 })
 
 afterEach(() => {
   process.chdir(originalCwd)
+  if (originalXcodeHome === undefined) delete process.env.X_CODE_HOME
+  else process.env.X_CODE_HOME = originalXcodeHome
   rmSync(tempDir, { recursive: true, force: true })
+  rmSync(tempHome, { recursive: true, force: true })
 })
 
 // ── Helpers ─────────────────────────────────────────────────────────────
@@ -74,7 +81,7 @@ async function writeWorkfile(rel: string, content: string): Promise<string> {
 }
 
 function historySubdir(sid: string, sub: 'blobs' | 'checkpoints'): string {
-  return path.join(tempDir, XCODE_DIR, 'file-history', sid, sub)
+  return path.join(projectStorageDir(tempDir), 'file-history', sid, sub)
 }
 
 async function lsHistory(sid: string, sub: 'blobs' | 'checkpoints'): Promise<string[]> {
@@ -116,7 +123,13 @@ describe('snapshot: roundtrip', () => {
     expect(process.cwd()).not.toBe(projectDir)
     await expect(
       readFile(
-        path.join(projectDir, XCODE_DIR, 'file-history', state.sessionId, 'checkpoints', `${checkpoint!.ckptId}.json`),
+        path.join(
+          projectStorageDir(projectDir),
+          'file-history',
+          state.sessionId,
+          'checkpoints',
+          `${checkpoint!.ckptId}.json`,
+        ),
         'utf-8',
       ),
     ).resolves.toContain(checkpoint!.ckptId)

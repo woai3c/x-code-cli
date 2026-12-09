@@ -1,5 +1,5 @@
 // Tests for processToolCalls — ghost-call skip path
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -12,6 +12,7 @@ import { createLoopState } from '../src/agent/loop-state.js'
 import { createCheckpoint, restoreCheckpoint } from '../src/agent/session/snapshot.js'
 import { partitionToolCalls, processToolCalls } from '../src/agent/tool-execution.js'
 import type { AgentCallbacks, AgentOptions, LanguageModel } from '../src/types/index.js'
+import { projectStorageDir } from '../src/utils/project-storage.js'
 
 function makeCallbacks(overrides: Partial<AgentCallbacks> = {}): AgentCallbacks {
   return {
@@ -42,8 +43,18 @@ const options: AgentOptions = {
 const stubModel = {} as LanguageModel
 
 const temporaryDirectories: string[] = []
+let originalXcodeHome: string | undefined
+
+beforeEach(async () => {
+  originalXcodeHome = process.env.X_CODE_HOME
+  const xcodeHome = await fs.mkdtemp(path.join(os.tmpdir(), 'x-code-ptc-home-'))
+  temporaryDirectories.push(xcodeHome)
+  process.env.X_CODE_HOME = xcodeHome
+})
 
 afterEach(async () => {
+  if (originalXcodeHome === undefined) delete process.env.X_CODE_HOME
+  else process.env.X_CODE_HOME = originalXcodeHome
   await Promise.all(temporaryDirectories.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })))
 })
 
@@ -280,7 +291,7 @@ describe('processToolCalls plan-mode boundary', () => {
   it('writes the current plan file without a second permission dialog', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'x-code-plan-write-'))
     temporaryDirectories.push(dir)
-    const planPath = path.join(dir, '.x-code', 'plans', 'plan.md')
+    const planPath = path.join(projectStorageDir(dir), 'plans', 'plan.md')
     const state = createLoopState('plan', { projectCwd: dir })
     state.currentPlanPath = planPath
     const input = { filePath: planPath, content: '# Plan\n' }
@@ -296,15 +307,16 @@ describe('processToolCalls plan-mode boundary', () => {
     )
 
     expect(await fs.readFile(planPath, 'utf8')).toBe('# Plan\n')
+    await expect(fs.access(path.join(dir, '.x-code'))).rejects.toThrow()
     expect(callbacks.onAskPermission).not.toHaveBeenCalled()
   })
 
-  it('rejects a plan path whose plans directory resolves outside the project', async () => {
+  it('rejects a plan path whose plans directory resolves outside project storage', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'x-code-plan-link-'))
     temporaryDirectories.push(dir)
     const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'x-code-plan-outside-'))
     temporaryDirectories.push(outside)
-    const planRoot = path.join(dir, '.x-code', 'plans')
+    const planRoot = path.join(projectStorageDir(dir), 'plans')
     await fs.mkdir(path.dirname(planRoot), { recursive: true })
     await fs.symlink(outside, planRoot, process.platform === 'win32' ? 'junction' : 'dir')
     const planPath = path.join(planRoot, 'plan.md')

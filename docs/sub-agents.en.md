@@ -133,7 +133,7 @@ The system prompt asks the model to choose between two paths:
   tab API. Incomplete close/restore cleanup is reported explicitly. Navigation
   snapshots never enter model context, and the image is replaced with a short
   placeholder after the model has inspected it. Raw screenshot base64 is not written to the project's
-  `.x-code/sessions/*.jsonl`; occasional MCP output files live only under the
+  `~/.x-code/projects/<project-key>/sessions/*.jsonl`; occasional MCP output files live only under the
   current system temp directory and are left to the OS or cache cleaners. Three
   consecutive checks without a file modification trip a circuit breaker; a
   successful edit resets it.

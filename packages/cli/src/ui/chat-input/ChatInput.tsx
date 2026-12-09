@@ -121,7 +121,6 @@ const BOX_INNER_PAD = 4
 const inputViewportWidth = (termWidth: number): number => Math.max(20, termWidth - PROMPT_WIDTH - BOX_INNER_PAD - 1)
 const MAX_AT_RESULTS = 50
 const MAX_VISIBLE_MENU_ITEMS = 8
-const MAX_FOOTER_CWD_COLS = 24
 
 export function ChatInput({
   messages,
@@ -265,6 +264,8 @@ export function ChatInput({
    *  erase covers every reflowed remnant — the old heuristic only counted
    *  the 2 separator rows and missed wrapped input/spinner rows. */
   const prevFrameRowLensRef = useRef<number[]>([])
+  const lastCaretParkRowRef = useRef(-1)
+  const prevFrameCursorRowRef = useRef(-1)
   /** Rows of blank space between the last on-screen content row and the
    *  TERMINAL BOTTOM. Conceptually the same value as the original "blanks
    *  above frame" — what changed is where we choose to draw the frame
@@ -480,6 +481,7 @@ export function ChatInput({
           }
           return len
         })
+        prevFrameCursorRowRef.current = lastCaretParkRowRef.current
       }
       prevFrameRef.current = []
       forceRender()
@@ -2226,10 +2228,7 @@ export function ChatInput({
       const leadingSepWidth = leftWidth > 0 ? 5 : 1
       const cwdSepWidth = rightSegments.length > 0 ? 3 : 0
       const physicalMaxFooterWidth = Math.max(0, termWidth - 1)
-      const availableForCwd = Math.min(
-        MAX_FOOTER_CWD_COLS,
-        physicalMaxFooterWidth - leftWidth - leadingSepWidth - coreRightWidth - cwdSepWidth,
-      )
+      const availableForCwd = physicalMaxFooterWidth - leftWidth - leadingSepWidth - coreRightWidth - cwdSepWidth
       const formattedCwd = formatCwdForFooter(cwd, availableForCwd)
       if (formattedCwd) rightSegments.push(textToCells(formattedCwd, S_DIM))
     }
@@ -2574,23 +2573,25 @@ export function ChatInput({
         const lens = prevFrameRowLensRef.current
         const reflowedFrameH =
           lens.length > 0 ? lens.reduce((sum, len) => sum + Math.max(1, Math.ceil(len / newW)), 0) : oldFrameH
-        // The reflowed remnants do NOT sit at a predictable anchor: with
-        // a floating frame (blank rows below it) the split rows push the
-        // remnants UP past the old top, and on a shrink the viewport
-        // window itself shifts. The exact post-reflow top is
-        //   oldTop - (R - oldFrameH) - max(0, oldTermRows - termRows)
-        // (the frame's own split growth, plus the viewport-window shift
-        // on a shrink; split growth above the frame cancels out). Erase
-        // from the min of that, the last-painted top (covers widen/join
-        // and top-anchored reflows), the bottom-anchored estimate
-        // (covers full-viewport narrows whose remnants stay at the
-        // bottom). Erasing a few rows higher than the exact remnant top
-        // can clip blank rows — split
-        // continuations of scrollback content land below their originals,
-        // never above, so conversation content is never wiped.
+        // Account for xterm.js's default `reflowCursorLine: false` quirk: in
+        // its backwards narrow pass, xterm increments `ybase` after each
+        // wrapped line and skips whichever row collides with `ybase + cursorY`.
+        // When a wide footer wraps below the parked caret, that skips the
+        // bottom border row (+0 instead of +1); over-estimating the upward
+        // shift by 1 would erase the last transcript line above the frame.
+        const cursorRowIdx = prevFrameCursorRowRef.current
+        let xtermAdded = 0
+        if (lens.length > 0) {
+          for (let i = lens.length - 1; i >= 0; i--) {
+            const extra = Math.max(1, Math.ceil(lens[i]! / newW)) - 1
+            if (extra <= 0) continue
+            if (cursorRowIdx >= 0 && i === cursorRowIdx + xtermAdded) continue
+            xtermAdded += extra
+          }
+        }
         const bottomAnchoredTop = Math.max(1, termRows - reflowedFrameH + 1)
         const oldTop = lastFrameTopRef.current > 0 ? lastFrameTopRef.current : Math.max(1, oldTermRows - oldFrameH + 1)
-        const shiftedTop = oldTop - Math.max(0, reflowedFrameH - oldFrameH) - Math.max(0, oldTermRows - termRows)
+        const shiftedTop = oldTop - xtermAdded - Math.max(0, oldTermRows - termRows)
         const eraseFrom = Math.max(1, Math.min(oldTop, shiftedTop, bottomAnchoredTop))
         preBuf += `\x1b[${eraseFrom};1H\x1b[J`
       } else {
@@ -3421,6 +3422,7 @@ export function ChatInput({
       prevFrameRef.current = frame
       lastFrameHRef.current = nextH
       lastFrameTopRef.current = frameTop
+      lastCaretParkRowRef.current = caretParkRow
       // Bytes are now on stdout. Drop the ref so the next render doesn't
       // re-emit them. Setting to '' (rather than slicing scrollbackContent
       // off the front) is safe: any render that mutates the ref between

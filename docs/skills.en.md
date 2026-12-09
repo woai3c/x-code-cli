@@ -91,9 +91,7 @@ and `.x-code/skills` (legacy / X-Code-specific overrides):
   directories override ancestor skills of the same name.
 - **Name-collision precedence**: across scopes **Project > Plugin > User**;
   within each scope **`.agents` > `.x-code` > `.claude`**.
-- `.x-code/` is reserved for X-Code-specific state (`settings.local.json`,
-  sessions, memory); commit shared repository skills under `.agents/skills/`,
-  or bundle them as a plugin (see [plugins.en.md](./plugins.en.md)).
+- Per-project runtime state (`settings.local.json`, sessions, plans, history) lives under `~/.x-code/projects/<project-key>/` so X-Code does not create `.x-code/` in your workspace; commit shared repository skills under `.agents/skills/`, or bundle them as a plugin (see [plugins.en.md](./plugins.en.md)).
 
 > **Windows paths**: `~/` maps to `%USERPROFILE%\` on Windows. Not repeated
 > below.
@@ -147,7 +145,7 @@ activates. One clear sentence about _when_ to use it works best.
 Disabled state is persisted to the matching scope's settings:
 
 - user → `disabledSkills` array in `~/.x-code/settings.json`
-- project → `disabledSkills` array in `<cwd>/.x-code/settings.local.json`
+- project → `disabledSkills` array in `~/.x-code/projects/<project-key>/settings.local.json`
 
 The two lists are unioned — disabled in either scope means disabled.
 

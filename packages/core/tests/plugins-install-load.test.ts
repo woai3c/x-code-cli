@@ -6,6 +6,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
+import { settingsPathForScope } from '../src/plugins/enable-state.js'
 import {
   InstallError,
   findInstalledPlugin,
@@ -17,6 +18,8 @@ import { loadAllPlugins, resolveContributions } from '../src/plugins/loader.js'
 import { pluginCacheDir } from '../src/plugins/paths.js'
 
 let originalPluginsDir: string | undefined
+let originalXcodeHome: string | undefined
+let tempXcodeHome: string | undefined
 
 async function makeTempPlugin(body: Record<string, unknown>, rel = 'plugin.json'): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-plugin-src-'))
@@ -28,13 +31,22 @@ async function makeTempPlugin(body: Record<string, unknown>, rel = 'plugin.json'
 
 beforeEach(async () => {
   originalPluginsDir = process.env.XC_PLUGINS_DIR
+  originalXcodeHome = process.env.X_CODE_HOME
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-plugins-cache-test-'))
+  tempXcodeHome = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-plugins-home-test-'))
   process.env.XC_PLUGINS_DIR = tmp
+  process.env.X_CODE_HOME = tempXcodeHome
 })
 
-afterEach(() => {
+afterEach(async () => {
   if (originalPluginsDir === undefined) delete process.env.XC_PLUGINS_DIR
   else process.env.XC_PLUGINS_DIR = originalPluginsDir
+  if (originalXcodeHome === undefined) delete process.env.X_CODE_HOME
+  else process.env.X_CODE_HOME = originalXcodeHome
+  if (tempXcodeHome) {
+    await fs.rm(tempXcodeHome, { recursive: true, force: true })
+    tempXcodeHome = undefined
+  }
 })
 
 // ── installer ──────────────────────────────────────────────────────────
@@ -304,16 +316,15 @@ describe('loadAllPlugins', () => {
     expect(result.registry.loadErrors()[0]!.message).toMatch(/Gemini/)
   })
 
-  it('respects enable flags from <cwd>/.x-code/settings.local.json', async () => {
+  it('respects enable flags from project-scoped settings.local.json', async () => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-loader-cwd-'))
     const pluginDir = path.join(cwd, '.x-code', 'plugins', 'disabled-one')
     await fs.mkdir(pluginDir, { recursive: true })
     await fs.writeFile(path.join(pluginDir, 'plugin.json'), JSON.stringify({ name: 'disabled-one', version: '1.0.0' }))
 
-    await fs.writeFile(
-      path.join(cwd, '.x-code', 'settings.local.json'),
-      JSON.stringify({ enabledPlugins: { 'disabled-one@local': false } }),
-    )
+    const settingsFile = settingsPathForScope('project', cwd)
+    await fs.mkdir(path.dirname(settingsFile), { recursive: true })
+    await fs.writeFile(settingsFile, JSON.stringify({ enabledPlugins: { 'disabled-one@local': false } }))
 
     const result = await loadAllPlugins({ cwd })
     const list = result.registry.listAll()
