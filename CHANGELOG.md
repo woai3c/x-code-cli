@@ -1,3 +1,9 @@
+## v0.6.6 (2026-12-10)
+
+### Features
+
+- add safe isolated self-update via xc update and /update (c57fbaa)
+
 ## v0.6.5 (2026-12-09)
 
 ### Features
