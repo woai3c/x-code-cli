@@ -69,6 +69,8 @@ import { rebuildPalette } from './ui/chat-input/palette.js'
 import { setShikiTheme, warmShikiEngine } from './ui/render/shiki-highlight.js'
 import { setSyntaxTheme } from './ui/render/syntax-highlight.js'
 import { getThemeColors, parseThemeName, setTheme } from './ui/render/theme.js'
+import { runUpdateCli } from './update/cli.js'
+import { markDotenvInjectedEnvKeys } from './update/registry.js'
 
 restoreInvocationCwd()
 installTerminalStreamErrorGuards([process.stdout, process.stderr])
@@ -212,18 +214,20 @@ async function gracefulShutdown(exitCode: number, reason: TerminationReason = 'c
 
 async function main() {
   checkNodeVersion()
+
+  // Route `xc update` BEFORE `loadEnvFile()` so an untrusted project `.env`
+  // can never inject `X_CODE_UPDATE_REGISTRY` / `npm_config_*` into self-update.
+  const rawArgs = hideBin(process.argv)
+  if (rawArgs[0] === 'update') {
+    const exitCode = await runUpdateCli(rawArgs.slice(1))
+    process.exit(exitCode)
+  }
+
   loadEnvFile()
 
-  // Fire-and-forget update check — queries npm registry (with 24h disk
-  // cache) and prints a one-line hint if a newer version exists. Never
-  // blocks startup or throws. Suppressed for --print and non-TTY.
-  void checkForUpdate().catch(() => undefined)
-
-  // Non-interactive plugin management subcommand. Routed BEFORE yargs
-  // parses the rest of argv — otherwise `xc plugin install ./foo`
-  // would be treated as a prompt the agent should respond to. This
-  // runs without mounting Ink and exits when done.
-  const rawArgs = hideBin(process.argv)
+  // Non-interactive CLI subcommands (`plugin`, `login`, `logout`).
+  // Routed BEFORE yargs parses the rest of argv — otherwise `xc plugin install ./foo`
+  // would be treated as a prompt the agent should respond to.
   if (rawArgs[0] === 'plugin') {
     const exitCode = await runPluginCli(rawArgs.slice(1))
     process.exit(exitCode)
@@ -236,6 +240,11 @@ async function main() {
     }
     enteredAfterLogin = true
   }
+
+  // Install interactive/print graceful-shutdown signal handlers ONLY after
+  // non-interactive subcommands have routed so Ctrl+C during `xc update` or
+  // `xc plugin` is handled by the subcommand's own AbortController cleanup.
+  installInteractiveSignalHandlers()
 
   const openAIAuth = initializeOpenAIAuthContext()
 
@@ -261,6 +270,13 @@ async function main() {
   // forced refresh after the account credentials have changed.
   if (openAIAuth.mode === 'chatgpt' && !printMode) {
     startChatGPTModelPreload(openAIAuth.mode, VERSION)
+  }
+
+  // Fire-and-forget update check — queries npm registry (with 24h disk
+  // cache) and surfaces a footer hint if a newer version exists. Never
+  // blocks startup or throws. Suppressed for subcommands, --print, and non-TTY.
+  if (!printMode) {
+    void checkForUpdate().catch(() => undefined)
   }
 
   const availableProviders = getAvailableProviders()
@@ -627,16 +643,26 @@ async function findSessionFile(input: string): Promise<string | null> {
   return null
 }
 
-/** Load .env file from cwd (walk up to find it, like dotenv convention) */
+/** Load .env file from cwd (walk up to find it, like dotenv convention).
+ *  Track newly populated keys so self-update never trusts registry/npm config
+ *  variables coming from an untrusted repository's `.env` file. */
 function loadEnvFile(): void {
   let dir = process.cwd()
   while (true) {
     const envPath = path.join(dir, '.env')
     if (fs.existsSync(envPath)) {
+      const beforeKeys = new Set(Object.keys(process.env))
       try {
         process.loadEnvFile(envPath)
       } catch {
         // Ignore parse errors
+      }
+      const addedKeys: string[] = []
+      for (const key of Object.keys(process.env)) {
+        if (!beforeKeys.has(key)) addedKeys.push(key)
+      }
+      if (addedKeys.length > 0) {
+        markDotenvInjectedEnvKeys(addedKeys)
       }
       return
     }
@@ -736,35 +762,43 @@ process.on('uncaughtExceptionMonitor', () => {
   resetTerminal()
 })
 
-// ── SIGINT handler ──────────────────────────────────────────────────────
-// Only a safety net: sets exitCode=0 so if the process exits before
-// gracefulShutdown() runs, the exit code is still 0. On double Ctrl+C,
-// force-exits immediately.
+// ── SIGINT / SIGTERM / SIGHUP handlers ─────────────────────────────────
+// Installed once main() enters interactive/print product mode (NOT during
+// non-interactive subcommands like `xc update`). Only a safety net: sets
+// exitCode=0 so if the process exits before gracefulShutdown() runs, the exit
+// code is still 0. On double Ctrl+C, force-exits immediately.
 let sigintCount = 0
-process.on('SIGINT', () => {
-  sigintCount++
-  process.exitCode = 0
-  if (sigintCount >= 2) {
-    // Double Ctrl+C → user wants out NOW. Skip async cleanup (gracefulShutdown
-    // was already running from the first press) but ALWAYS restore the terminal
-    // so the shell prompt is usable. Without this reset, raw mode / hidden
-    // cursor / bracketed paste mode can leak into the shell.
-    const emergency = forceTerminateManagedShellsSync('double-sigint', performance.now() + 500)
-    resetTerminal()
-    printResumeHint()
-    process.exit(emergency.requested > 0 ? 1 : 0)
-  }
-  void gracefulShutdown(0, 'cli-shutdown')
-})
+let interactiveSignalsInstalled = false
 
-process.on('SIGTERM', () => {
-  void gracefulShutdown(128 + 15, 'cli-shutdown')
-})
+function installInteractiveSignalHandlers(): void {
+  if (interactiveSignalsInstalled) return
+  interactiveSignalsInstalled = true
 
-if (process.platform !== 'win32') {
-  process.on('SIGHUP', () => {
-    void gracefulShutdown(128 + 1, 'sighup')
+  process.on('SIGINT', () => {
+    sigintCount++
+    process.exitCode = 0
+    if (sigintCount >= 2) {
+      // Double Ctrl+C → user wants out NOW. Skip async cleanup (gracefulShutdown
+      // was already running from the first press) but ALWAYS restore the terminal
+      // so the shell prompt is usable. Without this reset, raw mode / hidden
+      // cursor / bracketed paste mode can leak into the shell.
+      const emergency = forceTerminateManagedShellsSync('double-sigint', performance.now() + 500)
+      resetTerminal()
+      printResumeHint()
+      process.exit(emergency.requested > 0 ? 1 : 0)
+    }
+    void gracefulShutdown(0, 'cli-shutdown')
   })
+
+  process.on('SIGTERM', () => {
+    void gracefulShutdown(128 + 15, 'cli-shutdown')
+  })
+
+  if (process.platform !== 'win32') {
+    process.on('SIGHUP', () => {
+      void gracefulShutdown(128 + 1, 'sighup')
+    })
+  }
 }
 
 main().catch((err) => {

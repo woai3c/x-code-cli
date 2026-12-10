@@ -255,6 +255,7 @@ xc [options] [prompt]
 xc login [--device-auth]           登录 ChatGPT
 xc login status                    查看当前 OpenAI 认证方式
 xc logout                          退出 ChatGPT 登录
+xc update [--check|--rollback|--status|<版本>]  安全更新 X-Code CLI 到独立版本目录（不影响运行中会话，重启生效）
 xc plugin <subcommand>            管理插件（list / install / uninstall / enable / disable / search / update / info / doctor / marketplace）
 xc plugin install [--yes] <src>   安装插件；非 TTY 默认拒绝，--yes 跳过确认
 xc plugin marketplace <sub>       管理插件市场订阅（list / add / remove / refresh / info）
@@ -262,38 +263,39 @@ xc plugin marketplace <sub>       管理插件市场订阅（list / add / remove
 
 ## 斜杠命令
 
-| 命令                             | 说明                                                                                |
-| -------------------------------- | ----------------------------------------------------------------------------------- |
-| `/help`                          | 查看所有可用命令                                                                    |
-| `/login [--device-auth\|status]` | 登录 ChatGPT 或查看认证状态                                                         |
-| `/logout`                        | 退出 ChatGPT 登录                                                                   |
-| `/model [model-id\|refresh]`     | 选择已预加载的模型，或显式刷新 ChatGPT 模型目录                                     |
-| `/agent [list\|<name>\|reset]`   | 查看子 Agent 并配置默认或单 Agent 专属模型                                          |
-| `/context [tokens\|reset]`       | 覆盖所有模型的上下文窗口大小（无参数查看状态，`reset` 恢复默认）                    |
-| `/thinking [default\|on\|off]`   | 配置思考模式（默认跟随模型 / 开启 / 关闭）                                          |
-| `/theme [name]`                  | 切换 UI 主题                                                                        |
-| `/plan [on\|off]`                | 启用 / 禁用 Plan 模式                                                               |
-| `/goal [目标]`                   | 启动持续目标循环（详见 [docs/goal.md](./docs/goal.md)）                             |
-| `/usage`                         | 查看 Token 用量：上下文构成分解、分步明细、归因与缓存命中                           |
-| `/usage-history`                 | 列出历史会话用量                                                                    |
-| `/clear`                         | 清空当前会话                                                                        |
-| `/ps`                            | 列出正在运行的后台终端及最近输出                                                    |
-| `/stop [shell-id]`               | 停止指定后台终端；不带 ID 时停止全部                                                |
-| `/clear-peer-context`            | 确认后删除受 Peer 影响的对话后缀                                                    |
-| `/list-agents`                   | 列出可访问的命名 X-Code Session                                                     |
-| `/compact`                       | 手动压缩上下文                                                                      |
-| `/resume`                        | 从历史会话中选择恢复                                                                |
-| `/fork [名称]`                   | 分叉已完成的上下文，可选命名（仍共享当前工作区）                                    |
-| `/rewind [checkpoint-id]`        | 回到某条用户消息之前（还原文件 + 截断历史）                                         |
-| `/init`                          | 分析代码库后创建或更新 `AGENTS.md`                                                  |
-| `/review [PR号]`                 | 评审 GitHub PR（需本地装好 `gh`）                                                   |
-| `/memory [子命令]`               | 查看、搜索、解释或重载全局长期记忆（详见 [docs/knowledge.md](./docs/knowledge.md)） |
-| `/skill <sub>`                   | 管理 Skills                                                                         |
-| `/mcp <sub>`                     | 管理 MCP 服务器                                                                     |
-| `/plugin <sub>`                  | 管理插件与 marketplace                                                              |
-| `/browser <sub>`                 | 配置交互式 Browser Use 与本地 UI 自动截图检查                                       |
-| `/doctor`                        | 一键诊断运行环境                                                                    |
-| `/exit`                          | 保存会话并退出                                                                      |
+| 命令                                        | 说明                                                                                |
+| ------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `/help`                                     | 查看所有可用命令                                                                    |
+| `/login [--device-auth\|status]`            | 登录 ChatGPT 或查看认证状态                                                         |
+| `/logout`                                   | 退出 ChatGPT 登录                                                                   |
+| `/model [model-id\|refresh]`                | 选择已预加载的模型，或显式刷新 ChatGPT 模型目录                                     |
+| `/agent [list\|<name>\|reset]`              | 查看子 Agent 并配置默认或单 Agent 专属模型                                          |
+| `/context [tokens\|reset]`                  | 覆盖所有模型的上下文窗口大小（无参数查看状态，`reset` 恢复默认）                    |
+| `/thinking [default\|on\|off]`              | 配置思考模式（默认跟随模型 / 开启 / 关闭）                                          |
+| `/theme [name]`                             | 切换 UI 主题                                                                        |
+| `/plan [on\|off]`                           | 启用 / 禁用 Plan 模式                                                               |
+| `/goal [目标]`                              | 启动持续目标循环（详见 [docs/goal.md](./docs/goal.md)）                             |
+| `/usage`                                    | 查看 Token 用量：上下文构成分解、分步明细、归因与缓存命中                           |
+| `/usage-history`                            | 列出历史会话用量                                                                    |
+| `/clear`                                    | 清空当前会话                                                                        |
+| `/ps`                                       | 列出正在运行的后台终端及最近输出                                                    |
+| `/stop [shell-id]`                          | 停止指定后台终端；不带 ID 时停止全部                                                |
+| `/clear-peer-context`                       | 确认后删除受 Peer 影响的对话后缀                                                    |
+| `/list-agents`                              | 列出可访问的命名 X-Code Session                                                     |
+| `/compact`                                  | 手动压缩上下文                                                                      |
+| `/resume`                                   | 从历史会话中选择恢复                                                                |
+| `/fork [名称]`                              | 分叉已完成的上下文，可选命名（仍共享当前工作区）                                    |
+| `/rewind [checkpoint-id]`                   | 回到某条用户消息之前（还原文件 + 截断历史）                                         |
+| `/init`                                     | 分析代码库后创建或更新 `AGENTS.md`                                                  |
+| `/review [PR号]`                            | 评审 GitHub PR（需本地装好 `gh`）                                                   |
+| `/memory [子命令]`                          | 查看、搜索、解释或重载全局长期记忆（详见 [docs/knowledge.md](./docs/knowledge.md)） |
+| `/skill <sub>`                              | 管理 Skills                                                                         |
+| `/mcp <sub>`                                | 管理 MCP 服务器                                                                     |
+| `/plugin <sub>`                             | 管理插件与 marketplace                                                              |
+| `/browser <sub>`                            | 配置交互式 Browser Use 与本地 UI 自动截图检查                                       |
+| `/doctor`                                   | 一键诊断运行环境                                                                    |
+| `/update [check\|rollback\|status\|<版本>]` | 安全更新 X-Code CLI（不影响当前会话，重启生效）                                     |
+| `/exit`                                     | 保存会话并退出                                                                      |
 
 ## 详细文档
 

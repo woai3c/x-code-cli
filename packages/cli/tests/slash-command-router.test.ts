@@ -60,6 +60,7 @@ function makeRouter(overrides: Partial<Parameters<typeof routeSlashCommand>[1]> 
     plugin: vi.fn(async () => undefined),
     browser: vi.fn(async () => undefined),
     doctor: vi.fn(),
+    update: vi.fn(async () => undefined),
     ...overrides.handlers,
   }
 
@@ -89,7 +90,7 @@ function makeRouter(overrides: Partial<Parameters<typeof routeSlashCommand>[1]> 
 describe('slash command router and help surface', () => {
   it('advertises core session, auth, and extensibility commands in completion and /help', async () => {
     const names = SLASH_COMMANDS.map((c) => c.name)
-    for (const expected of ['/login', '/logout', '/rewind', '/fork', '/mcp', '/plugin', '/doctor']) {
+    for (const expected of ['/login', '/logout', '/rewind', '/fork', '/mcp', '/plugin', '/doctor', '/update']) {
       expect(names).toContain(expected)
     }
 
@@ -128,8 +129,10 @@ describe('slash command router and help surface', () => {
 
     await routeSlashCommand('/login --device-auth', ctx.router)
     await routeSlashCommand('/logout', ctx.router)
+    await routeSlashCommand('/update check', ctx.router)
     expect(ctx.handlers.login).toHaveBeenCalledWith('/login --device-auth', '--device-auth')
     expect(ctx.handlers.logout).toHaveBeenCalledWith('/logout', '')
+    expect(ctx.handlers.update).toHaveBeenCalledWith('/update check', 'check')
 
     const dummySkill = { name: 'tmp', description: 'd', content: 'b', dir: '/s', source: 'user' } as SkillDefinition
     ctx.pendingSkillRef.current = dummySkill

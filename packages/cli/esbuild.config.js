@@ -90,7 +90,7 @@ await rm(OUT_DIR, { recursive: true, force: true })
 
 await esbuild.build({
   entryPoints: {
-    cli: fileURLToPath(new URL('./src/index.ts', import.meta.url)),
+    main: fileURLToPath(new URL('./src/index.ts', import.meta.url)),
     'audio-transcribe-worker': fileURLToPath(
       new URL('../core/src/agent/ingest/audio-transcribe-worker.ts', import.meta.url),
     ),
@@ -145,6 +145,30 @@ await esbuild.build({
     '@fugood/node-whisper-wasm',
     '@napi-audio/decoder',
   ],
+})
+
+// Standalone zero-dependency bootstrap launcher (`dist/cli.js`).
+// Kept outside the split bundle so `cli.js` has zero chunk or third-party
+// imports and can safely select or fall back between managed versions.
+await esbuild.build({
+  entryPoints: {
+    cli: fileURLToPath(new URL('./src/launcher.ts', import.meta.url)),
+  },
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  outdir: OUT_DIR,
+  entryNames: '[name]',
+  splitting: false,
+  minifySyntax: true,
+  minifyWhitespace: true,
+  sourcemap: process.env.X_CODE_SOURCEMAP === '1',
+  sourcesContent: false,
+  banner: {
+    js: '#!/usr/bin/env node',
+  },
+  external: [...builtinModules, ...builtinModules.map((m) => `node:${m}`)],
 })
 
 try {

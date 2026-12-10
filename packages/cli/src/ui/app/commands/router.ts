@@ -29,6 +29,7 @@ interface SlashCommandHandlers {
   plugin: AsyncHandler
   browser: AsyncHandler
   doctor: (commandText: string) => void
+  update: AsyncHandler
 }
 
 interface SlashCommandRouterOptions {
@@ -251,6 +252,10 @@ export async function routeSlashCommand(text: string, router: SlashCommandRouter
 
     case 'doctor':
       handlers.doctor(text)
+      return
+
+    case 'update':
+      void handlers.update(text, argument)
       return
 
     case 'exit':

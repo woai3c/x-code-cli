@@ -152,6 +152,16 @@ export const SLASH_COMMANDS = [
     ],
   },
   { name: '/doctor', description: 'Diagnose environment, API keys, MCP servers, plugins, and agents' },
+  {
+    name: '/update',
+    description: 'Check for or install X-Code CLI updates (takes effect on next restart)',
+    argumentHint: '[check|rollback|status|<version>]',
+    subcommands: [
+      { name: 'check', description: 'Check for updates without installing' },
+      { name: 'rollback', description: 'Switch back to the previous version (offline)' },
+      { name: 'status', description: 'Show active, bundled, and managed install details' },
+    ],
+  },
   { name: '/exit', description: 'Exit (flushes session)' },
 ] as const satisfies readonly SlashCommand[]
 

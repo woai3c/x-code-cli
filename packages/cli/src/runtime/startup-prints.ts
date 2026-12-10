@@ -6,10 +6,13 @@ import { Chalk } from 'chalk'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { PROVIDER_DETECTION_ORDER, PROVIDER_KEY_URLS, userXcodeDir } from '@x-code-cli/core'
+import { PROVIDER_DETECTION_ORDER, PROVIDER_KEY_URLS } from '@x-code-cli/core'
 import { VERSION } from '@x-code-cli/core'
 
 import { getSessionExitInfo } from '../ui/app/session-exit.js'
+import { buildTrustedUpdateEnv, fetchPackageVersionMetadata } from '../update/registry.js'
+import { compareSemver, isValidSemver } from '../update/semver.js'
+import { resolveXcodeHome } from '../update/store.js'
 import { detectShell, formatPersistCommand } from './shell.js'
 import type { ShellType } from './shell.js'
 
@@ -92,37 +95,31 @@ export function printResumeHint(): void {
 // ── Startup update check ────────────────────────────────────────────────
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000
-const NPM_REGISTRY_URL = 'https://registry.npmjs.org/@x-code-cli/cli/latest'
 
 function updateCheckCachePath(): string {
-  return path.join(userXcodeDir(), 'cache', 'update-check.json')
-}
-
-function compareVersions(a: string, b: string): number {
-  const pa = a.split('.').map(Number)
-  const pb = b.split('.').map(Number)
-  for (let i = 0; i < 3; i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
-    if (diff !== 0) return diff
-  }
-  return 0
+  return path.join(resolveXcodeHome(buildTrustedUpdateEnv(process.env)), 'cache', 'update-check.json')
 }
 
 /** Fire-and-forget update check. Queries npm registry (with 24h disk
- *  cache) and prints a one-line hint to stderr if a newer version exists.
+ *  cache) and surfaces a one-line footer hint if a newer version exists.
  *  Never throws — all failures are silently swallowed. */
 export async function checkForUpdate(): Promise<void> {
   if (!process.stderr.isTTY) return
   const current = VERSION
-  if (!current || current === '0.0.0-dev') return
+  if (!current || current === '0.0.0-dev' || !isValidSemver(current)) return
   const cachePath = updateCheckCachePath()
 
   // Check disk cache first
   try {
     const raw = fs.readFileSync(cachePath, 'utf-8')
     const cache = JSON.parse(raw) as { checkedAt: number; latest: string }
-    if (Date.now() - cache.checkedAt < ONE_DAY_MS) {
-      if (compareVersions(cache.latest, current) > 0) {
+    if (
+      typeof cache.checkedAt === 'number' &&
+      typeof cache.latest === 'string' &&
+      isValidSemver(cache.latest) &&
+      Date.now() - cache.checkedAt < ONE_DAY_MS
+    ) {
+      if (compareSemver(cache.latest, current) > 0) {
         printUpdateHint(current, cache.latest)
       }
       return
@@ -131,28 +128,16 @@ export async function checkForUpdate(): Promise<void> {
     // Cache missing or corrupt — fall through to network check.
   }
 
-  // Fetch latest version from npm
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 3000)
-  try {
-    const res = await fetch(NPM_REGISTRY_URL, {
-      signal: controller.signal,
-      headers: { Accept: 'application/json' },
-    })
-    if (!res.ok) return
-    const data = (await res.json()) as { version?: string }
-    const latest = data.version
-    if (!latest) return
+  // Fetch latest version from configured npm registry
+  const meta = await fetchPackageVersionMetadata('latest', { timeoutMs: 3_000 })
+  const latest = meta.version
 
-    // Write cache
-    fs.mkdirSync(path.dirname(cachePath), { recursive: true })
-    fs.writeFileSync(cachePath, JSON.stringify({ checkedAt: Date.now(), latest }), 'utf-8')
+  // Write cache
+  fs.mkdirSync(path.dirname(cachePath), { recursive: true })
+  fs.writeFileSync(cachePath, JSON.stringify({ checkedAt: Date.now(), latest }), 'utf-8')
 
-    if (compareVersions(latest!, current) > 0) {
-      printUpdateHint(current, latest!)
-    }
-  } finally {
-    clearTimeout(timeout)
+  if (compareSemver(latest, current) > 0) {
+    printUpdateHint(current, latest)
   }
 }
 
@@ -186,7 +171,7 @@ function printUpdateHint(current: string, latest: string): void {
     ` ${chalk.gray('\u2192')}` +
     ` ${chalk.green(latest)}` +
     chalk.gray('  Run ') +
-    chalk.cyan('npm install -g @x-code-cli/cli') +
+    chalk.cyan('xc update') +
     chalk.gray(' to update.')
   if (onUpdateHint) {
     onUpdateHint(msg)

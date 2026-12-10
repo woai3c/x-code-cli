@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
+import http from 'node:http'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -154,10 +155,18 @@ describe('published CLI tarball', () => {
 
     expect(names).toContain('package/package.json')
     expect(names).toContain('package/dist/cli.js')
+    expect(names).toContain('package/dist/main.js')
     expect(names).toContain('package/dist/audio-transcribe-worker.js')
     expect(names).toContain('package/dist/pdf-render-worker.js')
     expect(names).toContain('package/dist/image-compress-worker.js')
     expect(names).toContain('package/dist/office-xlsx-worker.js')
+
+    // Standalone launcher must stay lightweight and depend only on Node built-ins.
+    const launcherEntry = entries.find((entry) => entry.name === 'package/dist/cli.js')!
+    expect(launcherEntry.data.byteLength).toBeLessThan(32 * 1024)
+    const launcherSource = launcherEntry.data.toString('utf-8')
+    const staticImports = [...launcherSource.matchAll(/from\s*["']([^"']+)["']/g)].map((m) => m[1]!)
+    expect(staticImports.every((specifier) => specifier.startsWith('node:'))).toBe(true)
     expect(names.some((name) => /(?:^|\/)src\//.test(name))).toBe(false)
     expect(names.some((name) => /(?:^|\/)tests?\//.test(name))).toBe(false)
     expect(names.some((name) => /(?:^|\/)(?:\.env|sessions?|logs?)(?:\/|$)/.test(name))).toBe(false)
@@ -515,8 +524,9 @@ describe('published CLI tarball', () => {
 
     await expect(fs.access(xc)).resolves.toBeUndefined()
     await expect(fs.access(xCode)).resolves.toBeUndefined()
-    const version = await command(xc, ['--version'], { cwd })
-    const help = await command(xCode, ['--help'], { cwd })
+    const isolatedEnv = { ...process.env, X_CODE_NO_MANAGED_LAUNCH: '1' }
+    const version = await command(xc, ['--version'], { cwd, env: isolatedEnv })
+    const help = await command(xCode, ['--help'], { cwd, env: isolatedEnv })
     const manifest = JSON.parse(
       await fs.readFile(path.join(REPO_ROOT, 'packages', 'cli', 'package.json'), 'utf-8'),
     ) as {
@@ -627,4 +637,165 @@ describe('published CLI tarball', () => {
       await workspace.cleanup()
     }
   })
+
+  it('self-updates via xc update into an isolated slot without touching the installed global package and rolls back cleanly', async () => {
+    const workspace = await createTestWorkspace('xc-packaged-update-')
+    const v99Stage = path.join(workspace.cwd, 'v99-stage')
+    const v99PackDir = path.join(workspace.cwd, 'v99-pack')
+    let server: http.Server | null = null
+
+    try {
+      const cliPackageRoot = path.join(REPO_ROOT, 'packages', 'cli')
+      const origManifest = JSON.parse(await fs.readFile(path.join(cliPackageRoot, 'package.json'), 'utf-8')) as Record<
+        string,
+        unknown
+      >
+      const origVersion = String(origManifest.version)
+      const nextVersion = '99.0.0'
+
+      await fs.mkdir(v99Stage, { recursive: true })
+      await fs.mkdir(v99PackDir, { recursive: true })
+      await fs.writeFile(
+        path.join(v99Stage, 'package.json'),
+        JSON.stringify({ ...origManifest, version: nextVersion }, null, 2) + '\n',
+        'utf-8',
+      )
+      await fs.cp(path.join(cliPackageRoot, 'dist'), path.join(v99Stage, 'dist'), { recursive: true })
+
+      const packed = await command(npmCommand, ['pack', '--ignore-scripts', '--pack-destination', v99PackDir], {
+        cwd: v99Stage,
+      })
+      if (packed.exitCode !== 0) throw new Error(`npm pack v99 failed\n${packed.stdout}\n${packed.stderr}`)
+      const tgzName = (await fs.readdir(v99PackDir)).find((name) => name.endsWith('.tgz'))!
+      const tgzBytes = await fs.readFile(path.join(v99PackDir, tgzName))
+      const shasum = createHash('sha1').update(tgzBytes).digest('hex')
+      const integrity = `sha512-${createHash('sha512').update(tgzBytes).digest('base64')}`
+
+      const upstreamRegistryResult = await command(npmCommand, ['config', 'get', 'registry'], { cwd: workspace.cwd })
+      const upstreamRegistry = (upstreamRegistryResult.stdout.trim() || 'https://registry.npmjs.org').replace(
+        /\/+$/,
+        '',
+      )
+
+      server = http.createServer((req, res) => {
+        const reqPath = req.url ?? '/'
+        const port = (server!.address() as { port: number }).port
+        const versionDoc = {
+          ...origManifest,
+          version: nextVersion,
+          dist: {
+            shasum,
+            integrity,
+            tarball: `http://127.0.0.1:${port}/tarballs/${tgzName}`,
+          },
+        }
+        if (reqPath === '/@x-code-cli/cli/latest' || reqPath === `/@x-code-cli/cli/${nextVersion}`) {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(versionDoc))
+          return
+        }
+        if (reqPath === '/@x-code-cli%2fcli' || reqPath === '/@x-code-cli/cli') {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              name: '@x-code-cli/cli',
+              'dist-tags': { latest: nextVersion },
+              versions: { [nextVersion]: versionDoc },
+            }),
+          )
+          return
+        }
+        if (reqPath === `/tarballs/${tgzName}`) {
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': tgzBytes.length })
+          res.end(tgzBytes)
+          return
+        }
+        res.writeHead(302, { Location: `${upstreamRegistry}${reqPath}` })
+        res.end()
+      })
+      await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', () => resolve()))
+      const registryUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+
+      const installedPkgRoot = path.dirname(path.dirname(installedCliJs))
+      const beforeInstalledFiles = await listFilesRecursively(installedPkgRoot)
+
+      // Preserve host proxy env (if any) so transitive npm lookups work behind corporate/local proxies.
+      const proxyPass: NodeJS.ProcessEnv = {}
+      for (const key of [
+        'HTTP_PROXY',
+        'HTTPS_PROXY',
+        'ALL_PROXY',
+        'NO_PROXY',
+        'http_proxy',
+        'https_proxy',
+        'all_proxy',
+        'no_proxy',
+        'GITHUB_TOKEN',
+        'HOME',
+      ]) {
+        if (process.env[key] !== undefined) proxyPass[key] = process.env[key]
+      }
+      const env = isolatedCliEnv(workspace, undefined, {
+        ...proxyPass,
+        X_CODE_UPDATE_REGISTRY: registryUrl,
+        npm_config_prefer_offline: 'true',
+      })
+
+      // 1. Before update, installed CLI reports original version.
+      const beforeVer = await command(process.execPath, [installedCliJs, '--version'], { cwd: workspace.cwd, env })
+      expect(beforeVer).toMatchObject({ exitCode: 0 })
+      expect(beforeVer.stdout.trim()).toBe(origVersion)
+
+      // 2. Run real `xc update` against the local mock registry.
+      const updated = await command(process.execPath, [installedCliJs, 'update'], {
+        cwd: workspace.cwd,
+        env,
+        timeoutMs: 180_000,
+      })
+      if (updated.exitCode !== 0) {
+        throw new Error(`xc update failed:\nSTDOUT:\n${updated.stdout}\nSTDERR:\n${updated.stderr}`)
+      }
+      expect(updated.stdout).toContain(`v${origVersion}`)
+      expect(updated.stdout).toContain(`v${nextVersion}`)
+      expect(updated.stdout).toContain('Running xc sessions are unaffected')
+
+      // 3. Original installed package directory was NEVER modified in place.
+      const afterInstalledFiles = await listFilesRecursively(installedPkgRoot)
+      expect(afterInstalledFiles).toEqual(beforeInstalledFiles)
+
+      // 4. Next launch of the exact same `installedCliJs` immediately runs v99.0.0!
+      const afterVer = await command(process.execPath, [installedCliJs, '--version'], { cwd: workspace.cwd, env })
+      expect(afterVer).toMatchObject({ exitCode: 0 })
+      expect(afterVer.stdout.trim()).toBe(nextVersion)
+
+      const statusOut = await command(process.execPath, [installedCliJs, 'update', '--status'], {
+        cwd: workspace.cwd,
+        env,
+      })
+      expect(statusOut).toMatchObject({ exitCode: 0 })
+      expect(statusOut.stdout).toContain(`Active version:   v${nextVersion} (managed)`)
+      expect(statusOut.stdout).toContain(`Bundled version:  v${origVersion}`)
+
+      // 5. Offline `xc update --rollback` returns immediately to bundled original version.
+      const rolledBack = await command(process.execPath, [installedCliJs, 'update', '--rollback'], {
+        cwd: workspace.cwd,
+        env: isolatedCliEnv(workspace),
+      })
+      expect(rolledBack).toMatchObject({ exitCode: 0 })
+      expect(rolledBack.stdout).toContain(`v${nextVersion}`)
+      expect(rolledBack.stdout).toContain(`v${origVersion}`)
+
+      const postRollbackVer = await command(process.execPath, [installedCliJs, '--version'], {
+        cwd: workspace.cwd,
+        env: isolatedCliEnv(workspace),
+      })
+      expect(postRollbackVer).toMatchObject({ exitCode: 0 })
+      expect(postRollbackVer.stdout.trim()).toBe(origVersion)
+    } finally {
+      if (server) {
+        await new Promise<void>((resolve) => server!.close(() => resolve()))
+      }
+      await workspace.cleanup()
+    }
+  }, 180_000)
 })

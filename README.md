@@ -255,6 +255,7 @@ xc [options] [prompt]
 xc login [--device-auth]           Sign in with ChatGPT
 xc login status                    Show the active OpenAI authentication method
 xc logout                          Sign out from ChatGPT
+xc update [--check|--rollback|--status|<ver>]  Safely update X-Code CLI into an isolated version directory (takes effect on restart)
 xc plugin <subcommand>            Manage plugins (list / install / uninstall / enable / disable / search / update / info / doctor / marketplace)
 xc plugin install [--yes] <src>   Install a plugin; --yes skips confirmation
 xc plugin marketplace <sub>       Manage marketplace subscriptions (list / add / remove / refresh / info)
@@ -262,38 +263,39 @@ xc plugin marketplace <sub>       Manage marketplace subscriptions (list / add /
 
 ## Slash Commands
 
-| Command                          | Description                                                          |
-| -------------------------------- | -------------------------------------------------------------------- |
-| `/help`                          | Show available commands                                              |
-| `/login [--device-auth\|status]` | Sign in with ChatGPT or show authentication status                   |
-| `/logout`                        | Sign out from ChatGPT                                                |
-| `/model [model-id\|refresh]`     | Pick a preloaded model or explicitly refresh the ChatGPT catalog     |
-| `/agent [list\|<name>\|reset]`   | Inspect sub-agents and configure per-agent or default models         |
-| `/context [tokens\|reset]`       | Override the context window across models (no-arg = show status)     |
-| `/thinking [default\|on\|off]`   | Configure extended thinking mode                                     |
-| `/theme [name]`                  | Switch UI theme                                                      |
-| `/plan [on\|off]`                | Enable / disable plan mode                                           |
-| `/goal [objective]`              | Start a durable goal loop (see [docs/goal.en.md](./docs/goal.en.md)) |
-| `/usage`                         | Token usage: context split, per-step detail, attribution, cache hits |
-| `/usage-history`                 | List past session usage                                              |
-| `/clear`                         | Clear the current conversation                                       |
-| `/ps`                            | List running background terminals and recent output                  |
-| `/stop [shell-id]`               | Stop one background terminal, or all when no ID is given             |
-| `/clear-peer-context`            | Remove the peer-influenced conversation suffix after confirmation    |
-| `/list-agents`                   | List reachable named X-Code sessions                                 |
-| `/compact`                       | Manually compress context                                            |
-| `/resume`                        | Pick a past session to resume                                        |
-| `/fork [name]`                   | Branch completed context with an optional name (working tree shared) |
-| `/rewind [checkpoint-id]`        | Roll back to a previous message (restores files + truncates history) |
-| `/init`                          | Create or update `AGENTS.md` at project root                         |
-| `/review [PR#]`                  | Review a GitHub PR (requires `gh`)                                   |
-| `/memory [subcommand]`           | Inspect, search, explain, or reload global long-term memory          |
-| `/skill <sub>`                   | Manage Skills                                                        |
-| `/mcp <sub>`                     | Manage MCP servers                                                   |
-| `/plugin <sub>`                  | Manage plugins and marketplaces                                      |
-| `/browser <sub>`                 | Configure Browser Use and automatic local visual checks              |
-| `/doctor`                        | Diagnose the runtime environment                                     |
-| `/exit`                          | Save session and exit                                                |
+| Command                                    | Description                                                                    |
+| ------------------------------------------ | ------------------------------------------------------------------------------ |
+| `/help`                                    | Show available commands                                                        |
+| `/login [--device-auth\|status]`           | Sign in with ChatGPT or show authentication status                             |
+| `/logout`                                  | Sign out from ChatGPT                                                          |
+| `/model [model-id\|refresh]`               | Pick a preloaded model or explicitly refresh the ChatGPT catalog               |
+| `/agent [list\|<name>\|reset]`             | Inspect sub-agents and configure per-agent or default models                   |
+| `/context [tokens\|reset]`                 | Override the context window across models (no-arg = show status)               |
+| `/thinking [default\|on\|off]`             | Configure extended thinking mode                                               |
+| `/theme [name]`                            | Switch UI theme                                                                |
+| `/plan [on\|off]`                          | Enable / disable plan mode                                                     |
+| `/goal [objective]`                        | Start a durable goal loop (see [docs/goal.en.md](./docs/goal.en.md))           |
+| `/usage`                                   | Token usage: context split, per-step detail, attribution, cache hits           |
+| `/usage-history`                           | List past session usage                                                        |
+| `/clear`                                   | Clear the current conversation                                                 |
+| `/ps`                                      | List running background terminals and recent output                            |
+| `/stop [shell-id]`                         | Stop one background terminal, or all when no ID is given                       |
+| `/clear-peer-context`                      | Remove the peer-influenced conversation suffix after confirmation              |
+| `/list-agents`                             | List reachable named X-Code sessions                                           |
+| `/compact`                                 | Manually compress context                                                      |
+| `/resume`                                  | Pick a past session to resume                                                  |
+| `/fork [name]`                             | Branch completed context with an optional name (working tree shared)           |
+| `/rewind [checkpoint-id]`                  | Roll back to a previous message (restores files + truncates history)           |
+| `/init`                                    | Create or update `AGENTS.md` at project root                                   |
+| `/review [PR#]`                            | Review a GitHub PR (requires `gh`)                                             |
+| `/memory [subcommand]`                     | Inspect, search, explain, or reload global long-term memory                    |
+| `/skill <sub>`                             | Manage Skills                                                                  |
+| `/mcp <sub>`                               | Manage MCP servers                                                             |
+| `/plugin <sub>`                            | Manage plugins and marketplaces                                                |
+| `/browser <sub>`                           | Configure Browser Use and automatic local visual checks                        |
+| `/doctor`                                  | Diagnose the runtime environment                                               |
+| `/update [check\|rollback\|status\|<ver>]` | Safely update X-Code CLI (running sessions stay unaffected; restart to switch) |
+| `/exit`                                    | Save session and exit                                                          |
 
 ## Detailed Docs
 

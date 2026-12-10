@@ -69,6 +69,7 @@ import { createMcpCommandHandler } from './commands/mcp.js'
 import { createPluginCommandHandler } from './commands/plugin.js'
 import { routeSlashCommand } from './commands/router.js'
 import { createSkillCommandHandler } from './commands/skill.js'
+import { createUpdateCommandHandler } from './commands/update.js'
 import { promptProviderBaseUrl, renderModelLabel, replaceActiveModelProvider } from './model-activation.js'
 import {
   commitOpenAIAuthTransition,
@@ -257,6 +258,8 @@ export function App({
   // Needed because the update hint string contains ANSI escape codes and
   // can't be distinguished from plain-text notices via startsWith.
   const isUpdateNoticeRef = useRef(false)
+  const updateInFlightRef = useRef(false)
+  const updateControllerRef = useRef<AbortController | null>(null)
   // Timestamp of the most recent Ctrl+C. While inside the arm window the
   // next Ctrl+C exits; outside it, Ctrl+C just re-arms (and cancels the
   // running turn if any). Mirrors Claude Code's `useExitOnCtrlCD` 2s window.
@@ -320,6 +323,7 @@ export function App({
   useEffect(
     () => () => {
       authControllerRef.current?.abort()
+      updateControllerRef.current?.abort(new Error('Session closed'))
     },
     [],
   )
@@ -767,6 +771,7 @@ export function App({
           plugin: handlePlugin,
           browser: handleBrowser,
           doctor: handleDoctor,
+          update: handleUpdate,
         },
         exit,
       })
@@ -1917,6 +1922,19 @@ export function App({
     modelId: state.modelId,
     addInfoMessage,
     echoCommand,
+  })
+
+  const handleUpdate = createUpdateCommandHandler({
+    echoCommand,
+    addInfoMessage,
+    inFlightRef: updateInFlightRef,
+    controllerRef: updateControllerRef,
+    clearUpdateNotice: () => {
+      if (isUpdateNoticeRef.current) {
+        isUpdateNoticeRef.current = false
+        setNotice(null)
+      }
+    },
   })
 
   // RENDERING ARCHITECTURE
