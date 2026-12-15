@@ -456,22 +456,20 @@ async function runTurnAttempt(
     await flushPendingMessages(state)
   }
 
-  // Chat Completions providers keep the tool role text-only and receive raw
-  // tool images in one following user message. This also handles images from
-  // auto-executed tools such as readFile, which bypass manual tool dispatch.
-  const reattachedMessages = reattachToolResultImagesForProvider(
+  // Build a request-only projection first: preserve supported native media,
+  // lazily downgrade native PDF/audio/images when switching to models that do
+  // not accept them, and drop unsupported legacy files. Canonical session
+  // history remains unchanged.
+  const downgradedMessages = await downgradeBinaryPartsForProvider(
     appendStreamRecoveryContext(applyMemoryRecallAttachments(state.messages, state), recoveryText),
-    options.modelId,
-  )
-
-  // Build a request-only projection: text-only models get local OCR, while
-  // legacy PDF/audio/general file parts are omitted for every provider.
-  // Canonical session history remains unchanged.
-  const requestMessages = await downgradeBinaryPartsForProvider(
-    reattachedMessages,
     options.modelId,
     options.abortSignal,
   )
+
+  // Chat Completions providers keep the tool role text-only and receive tool
+  // images (including any rendered PDF page images created during cross-model
+  // downgrade) in one following user message.
+  const requestMessages = reattachToolResultImagesForProvider(downgradedMessages, options.modelId)
 
   // Per-provider prompt caching: Anthropic gets cache_control breakpoints on
   // the system prompt + last tool + last two messages; Alibaba marks the

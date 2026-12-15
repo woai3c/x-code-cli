@@ -1,13 +1,19 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
+import { normalizeNativeMediaMime } from '../../providers/capabilities.js'
 import { readFileHandleWithinLimit } from '../../utils/bounded-read.js'
-import { KNOWN_AUDIO_EXTENSIONS, SUPPORTED_AUDIO_EXTENSIONS, isSupportedAudioBytes } from './audio-formats.js'
+import {
+  KNOWN_AUDIO_EXTENSIONS,
+  SUPPORTED_AUDIO_EXTENSIONS,
+  isRecognizedNativeAudioMime,
+  isSupportedAudioBytes,
+} from './audio-formats.js'
 import { MAX_OFFICE_SOURCE_BYTES, detectOfficeKindFromArchive, officeMediaType } from './office-archive.js'
 
 /** Compatibility type retained for the public classifyFile() API. */
-export type FileKind = 'text' | 'image' | 'pdf' | 'office' | 'audio' | 'unknown'
-export type InspectedFileKind = 'text' | 'image' | 'pdf' | 'office' | 'audio' | 'notebook' | 'binary'
+export type FileKind = 'text' | 'image' | 'pdf' | 'office' | 'audio' | 'video' | 'unknown'
+export type InspectedFileKind = 'text' | 'image' | 'pdf' | 'office' | 'audio' | 'video' | 'notebook' | 'binary'
 export type TextEncoding = 'utf-8' | 'utf-16le' | 'utf-16be'
 
 export interface FileClassification {
@@ -84,6 +90,18 @@ const TEXT_EXTENSIONS = new Set([
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tif', '.tiff'])
 const OFFICE_EXTENSIONS = new Set(['.docx', '.xlsx', '.pptx', '.odt', '.ods', '.odp'])
+const VIDEO_EXTENSIONS = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mpeg', '.mpg', '.avi', '.flv', '.wmv', '.3gp'])
+const SUPPORTED_VIDEO_MIMES = new Set([
+  'video/mp4',
+  'video/mpeg',
+  'video/quicktime',
+  'video/webm',
+  'video/avi',
+  'video/x-msvideo',
+  'video/x-flv',
+  'video/wmv',
+  'video/3gpp',
+])
 const BINARY_EXTENSIONS = new Set([
   '.zip',
   '.rar',
@@ -209,10 +227,18 @@ async function inspectBytes(
 
   const mime = detected?.mime ?? null
   if (mime?.startsWith('image/')) return { kind: 'image', mediaType: mime, textEncoding: null }
-  if (mime && isSupportedAudioBytes(mime, sample)) {
-    return { kind: 'audio', mediaType: mime, textEncoding: null }
+  if (mime && (isSupportedAudioBytes(mime, sample) || isRecognizedNativeAudioMime(mime))) {
+    return { kind: 'audio', mediaType: normalizeNativeMediaMime(mime), textEncoding: null }
   }
-  if (mime?.startsWith('audio/') || mime?.startsWith('video/')) {
+  if (mime?.startsWith('video/')) {
+    const normalizedVideo =
+      mime.toLowerCase() === 'video/x-ms-asf' && ext === '.wmv' ? 'video/wmv' : normalizeNativeMediaMime(mime)
+    if (SUPPORTED_VIDEO_MIMES.has(normalizedVideo)) {
+      return { kind: 'video', mediaType: normalizedVideo, textEncoding: null }
+    }
+    return { kind: 'binary', mediaType: mime, textEncoding: null }
+  }
+  if (mime?.startsWith('audio/')) {
     return { kind: 'binary', mediaType: mime, textEncoding: null }
   }
   if (mime === 'application/pdf' || sample.subarray(0, 1024).includes(Buffer.from('%PDF-'))) {
@@ -229,7 +255,13 @@ async function inspectBytes(
   if (mime && !mime.startsWith('text/')) return { kind: 'binary', mediaType: mime, textEncoding: null }
 
   const textEncoding = textEncodingOf(sample, truncated)
-  if (ext === '.pdf' || IMAGE_EXTENSIONS.has(ext) || KNOWN_AUDIO_EXTENSIONS.has(ext) || OFFICE_EXTENSIONS.has(ext)) {
+  if (
+    ext === '.pdf' ||
+    IMAGE_EXTENSIONS.has(ext) ||
+    KNOWN_AUDIO_EXTENSIONS.has(ext) ||
+    VIDEO_EXTENSIONS.has(ext) ||
+    OFFICE_EXTENSIONS.has(ext)
+  ) {
     return { kind: 'binary', mediaType: mime, textEncoding: null }
   }
   if (BINARY_EXTENSIONS.has(ext) || textEncoding === null) {
@@ -274,6 +306,7 @@ export async function classifyFile(filePath: string, abortSignal?: AbortSignal):
   if (TEXT_EXTENSIONS.has(ext) || ext === '.ipynb') return 'text'
   if (IMAGE_EXTENSIONS.has(ext)) return 'image'
   if (SUPPORTED_AUDIO_EXTENSIONS.has(ext)) return 'audio'
+  if (VIDEO_EXTENSIONS.has(ext)) return 'video'
   if (KNOWN_AUDIO_EXTENSIONS.has(ext)) return 'unknown'
   if (OFFICE_EXTENSIONS.has(ext)) return 'office'
   if (ext === '.pdf') return 'pdf'

@@ -4,22 +4,25 @@
 // absolute paths), resolve each reference into an AI-SDK content part:
 //
 //   text / code  → TextPart with file body
-//   PDF          → page-ordered local text and standard page images
+//   PDF          → native FilePart on supported models (≤15 MiB), otherwise page-ordered local text/images
 //   docx/xlsx/pptx → TextPart via bounded format-specific parsers
+//   audio        → native FilePart on supported models (≤15 MiB), otherwise local Whisper transcription
+//   video        → native FilePart on supported models (≤15 MiB), otherwise explicit unsupported notice
 //   image        → image FilePart for the active vision model; otherwise local OCR
-//
-// PDF, audio, Office, and unknown binary source bytes never leave the local
-// processing pipeline.
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import type { FilePart, ImagePart, TextPart } from 'ai'
 
-import type { ProviderCapabilities } from '../../providers/capabilities.js'
+import type { NativeMediaKind, ProviderCapabilities } from '../../providers/capabilities.js'
 import {
+  NATIVE_MEDIA_INLINE_MAX_BYTES,
   buildUnsupportedImageNotice,
+  buildUnsupportedVideoNotice,
   isModelAcceptedImage,
+  modelSupportsNativeMedia,
   normalizeImageMime,
+  normalizeNativeMediaMime,
   sniffImageMime,
 } from '../../providers/capabilities.js'
 import type { ReadFileCache } from '../../tools/read-file.js'
@@ -41,6 +44,7 @@ import { MAX_INGEST_BYTES } from './file-ingest-limits.js'
 import { ocrImage } from './image-ocr.js'
 import {
   BUILT_IN_MEDIA_ANALYSIS_NOTE,
+  NATIVE_MEDIA_ANALYSIS_NOTE,
   escapeMediaAttribute,
   openMediaTag,
   toUserContentParts,
@@ -209,6 +213,78 @@ function readQuotedPath(input: string, quoteIndex: number): { end: number; value
   return null
 }
 
+const TRAILING_REFERENCE_PUNCTUATION = new Set([
+  '.',
+  ',',
+  ':',
+  ';',
+  '!',
+  '?',
+  ')',
+  ']',
+  '}',
+  '。',
+  '，',
+  '；',
+  '！',
+  '？',
+  '）',
+  '】',
+  '、',
+])
+
+function isRelativeDotSegment(value: string): boolean {
+  return (
+    value === '.' ||
+    value === '..' ||
+    value.endsWith('/.') ||
+    value.endsWith('\\.') ||
+    value.endsWith('/..') ||
+    value.endsWith('\\..')
+  )
+}
+
+function hasMatchedOpener(value: string, closer: string): boolean {
+  const opener =
+    closer === ')'
+      ? '('
+      : closer === ']'
+        ? '['
+        : closer === '}'
+          ? '{'
+          : closer === '）'
+            ? '（'
+            : closer === '】'
+              ? '【'
+              : null
+  if (!opener) return false
+  let depth = 0
+  let sawOpener = false
+  for (const ch of value) {
+    if (ch === opener) {
+      depth++
+      sawOpener = true
+    } else if (ch === closer) {
+      depth--
+      if (depth < 0) return false
+    }
+  }
+  return depth === 0 && sawOpener
+}
+
+function trimTrailingReferenceEnd(input: string, start: number, end: number): number {
+  let candidateEnd = end
+  while (candidateEnd > start) {
+    const ch = input[candidateEnd - 1] ?? ''
+    if (!TRAILING_REFERENCE_PUNCTUATION.has(ch)) break
+    const candidate = input.slice(start, candidateEnd)
+    if (ch === '.' && isRelativeDotSegment(candidate)) break
+    if ((ch === ')' || ch === ']' || ch === '}' || ch === '）' || ch === '】') && hasMatchedOpener(candidate, ch)) break
+    candidateEnd--
+  }
+  return candidateEnd
+}
+
 export function extractFileReferences(input: string): FileReference[] {
   const refs = new Map<string, FileReference>()
 
@@ -232,7 +308,8 @@ export function extractFileReferences(input: string): FileReference[] {
     if (input[valueStart] === "'" || input[valueStart] === '"') continue
     let end = valueStart
     while (end < input.length && !isWhitespace(input[end] ?? '')) end++
-    addReference(input.slice(valueStart, end), input.slice(index, end))
+    const candidateEnd = trimTrailingReferenceEnd(input, valueStart, end)
+    addReference(input.slice(valueStart, candidateEnd), input.slice(index, candidateEnd))
     index = Math.max(index, end - 1)
   }
 
@@ -248,14 +325,12 @@ export function extractFileReferences(input: string): FileReference[] {
 
   // Scan each token once. Besides avoiding regex backtracking on route-heavy
   // prompts, this deliberately requires quotes for paths containing spaces.
-  const trailingPunctuation = new Set(['.', ',', ':', ';', '!', '?', ')', ']', '}'])
   for (let start = 0; start < input.length; ) {
     while (start < input.length && isWhitespace(input[start] ?? '')) start++
     if (start >= input.length) break
     let end = start
     while (end < input.length && !isWhitespace(input[end] ?? '')) end++
-    let candidateEnd = end
-    while (candidateEnd > start && trailingPunctuation.has(input[candidateEnd - 1] ?? '')) candidateEnd--
+    const candidateEnd = trimTrailingReferenceEnd(input, start, end)
     const raw = input.slice(start, candidateEnd)
     if (isBareAbsoluteFilePath(raw)) addReference(raw, raw)
     start = end
@@ -405,17 +480,52 @@ export async function extractOfficeTextResult(
   }
 }
 
+export type NativeMediaReadResult =
+  | { ok: true; buffer: Buffer; mediaType: string }
+  | { ok: false; reason: 'too-large'; observedBytes: number }
+  | { ok: false; reason: 'mismatch' }
+
+/** Read and re-verify a non-image media file within the inline byte ceiling so
+ *  TOCTOU file growth or replacement cannot smuggle unsupported bytes. */
+export async function readVerifiedNativeMedia(
+  filePath: string,
+  expectedKind: NativeMediaKind,
+  modelId: string | undefined,
+  abortSignal?: AbortSignal,
+): Promise<NativeMediaReadResult> {
+  let buffer: Buffer
+  try {
+    buffer = await readFileWithinLimit(filePath, NATIVE_MEDIA_INLINE_MAX_BYTES, abortSignal)
+  } catch (err) {
+    if (err instanceof FileSizeLimitError) {
+      return { ok: false, reason: 'too-large', observedBytes: err.observedBytes }
+    }
+    throw err
+  }
+  const inspected = await inspectFileBuffer(filePath, buffer, abortSignal)
+  if (inspected.kind !== expectedKind || !inspected.mediaType) {
+    return { ok: false, reason: 'mismatch' }
+  }
+  const normalizedMime = normalizeNativeMediaMime(inspected.mediaType)
+  if (!modelSupportsNativeMedia(modelId, expectedKind, normalizedMime)) {
+    return { ok: false, reason: 'mismatch' }
+  }
+  return { ok: true, buffer, mediaType: normalizedMime }
+}
+
 /**
  * Resolve a single file reference into one or more content parts, taking
  * the active provider's multi-modal capabilities into account.
  *
  * Contract:
- *  - Text, Office, and text-bearing PDFs always collapse to a single
- *    TextPart — cheapest path, works for every provider.
+ *  - Text and Office always collapse to a single TextPart — cheapest path,
+ *    works for every provider.
+ *  - PDF and audio: native inline FilePart when the active model supports them
+ *    and the file fits within the inline ceiling; otherwise the local pipeline.
+ *  - Video: native inline FilePart when supported and within ceiling;
+ *    otherwise an explicit unsupported/size notice.
  *  - Images: image-only FilePart if the provider can see images; otherwise
  *    OCR'd TextPart annotated as a fallback.
- *  - Scanned/visual PDF pages: standard images for the active vision model,
- *    local OCR otherwise.
  *  - Missing/unreadable files return a TextPart carrying the error so the
  *    model can acknowledge the failure rather than silently ignore it.
  */
@@ -513,6 +623,30 @@ export async function ingestFile(
   }
 
   if (kind === 'pdf') {
+    if (
+      caps.pdf &&
+      stats.size <= NATIVE_MEDIA_INLINE_MAX_BYTES &&
+      modelSupportsNativeMedia(modelId, 'pdf', 'application/pdf')
+    ) {
+      try {
+        const native = await readVerifiedNativeMedia(ref.absolutePath, 'pdf', modelId, abortSignal)
+        if (native.ok) {
+          return [
+            { type: 'text', text: openMediaTag('file', { delivery: 'native', kind: 'pdf', path: ref.absolutePath }) },
+            {
+              type: 'file',
+              data: { type: 'data', data: native.buffer.toString('base64') },
+              mediaType: native.mediaType,
+              filename: path.basename(ref.absolutePath),
+            },
+            { type: 'text', text: NATIVE_MEDIA_ANALYSIS_NOTE },
+          ]
+        }
+      } catch (err) {
+        abortSignal?.throwIfAborted()
+        return [{ type: 'text', text: `[Failed to attach PDF ${ref.raw}: ${errorMessage(err)}]` }]
+      }
+    }
     const result = await processPdf(ref.absolutePath, {
       vision: caps.image,
       mode: 'auto',
@@ -535,9 +669,33 @@ export async function ingestFile(
     return parts
   }
 
-  // Audio always stays local: only timestamped transcription text enters the
-  // model message, regardless of provider wire capabilities.
   if (kind === 'audio') {
+    const normalizedAudioMime = mediaType ? normalizeNativeMediaMime(mediaType) : undefined
+    if (
+      caps.audio &&
+      normalizedAudioMime &&
+      stats.size <= NATIVE_MEDIA_INLINE_MAX_BYTES &&
+      modelSupportsNativeMedia(modelId, 'audio', normalizedAudioMime)
+    ) {
+      try {
+        const native = await readVerifiedNativeMedia(ref.absolutePath, 'audio', modelId, abortSignal)
+        if (native.ok) {
+          return [
+            { type: 'text', text: openMediaTag('file', { delivery: 'native', kind: 'audio', path: ref.absolutePath }) },
+            {
+              type: 'file',
+              data: { type: 'data', data: native.buffer.toString('base64') },
+              mediaType: native.mediaType,
+              filename: path.basename(ref.absolutePath),
+            },
+            { type: 'text', text: NATIVE_MEDIA_ANALYSIS_NOTE },
+          ]
+        }
+      } catch (err) {
+        abortSignal?.throwIfAborted()
+        return [{ type: 'text', text: `[Failed to attach audio ${ref.raw}: ${errorMessage(err)}]` }]
+      }
+    }
     // Keep repeated native notices out of the UI without discarding changing
     // download/transcription percentages. The CLI renders these notices in a
     // single live status line, so forwarding progress does not flood history.
@@ -565,6 +723,54 @@ export async function ingestFile(
         `Only the timestamped text is visible; pauses, tone, and speaker identity are not captured.]\n` +
         BUILT_IN_MEDIA_ANALYSIS_NOTE,
     )
+  }
+
+  if (kind === 'video') {
+    const normalizedVideoMime = mediaType ? normalizeNativeMediaMime(mediaType) : null
+    if (!caps.video || !normalizedVideoMime || !modelSupportsNativeMedia(modelId, 'video', normalizedVideoMime)) {
+      return [{ type: 'text', text: buildUnsupportedVideoNotice(ref.absolutePath, normalizedVideoMime) }]
+    }
+    if (stats.size > NATIVE_MEDIA_INLINE_MAX_BYTES) {
+      return [
+        {
+          type: 'text',
+          text:
+            `[Video ${ref.absolutePath} is too large to inline (${formatBytes(stats.size)}, ` +
+            `cap ${formatBytes(NATIVE_MEDIA_INLINE_MAX_BYTES)}). Trim or compress the video to under ` +
+            `${formatBytes(NATIVE_MEDIA_INLINE_MAX_BYTES)} and try again.]`,
+        },
+      ]
+    }
+    try {
+      const native = await readVerifiedNativeMedia(ref.absolutePath, 'video', modelId, abortSignal)
+      if (!native.ok) {
+        if (native.reason === 'too-large') {
+          return [
+            {
+              type: 'text',
+              text:
+                `[Video ${ref.absolutePath} is too large to inline (${formatBytes(native.observedBytes)}, ` +
+                `cap ${formatBytes(NATIVE_MEDIA_INLINE_MAX_BYTES)}). Trim or compress the video to under ` +
+                `${formatBytes(NATIVE_MEDIA_INLINE_MAX_BYTES)} and try again.]`,
+            },
+          ]
+        }
+        return [{ type: 'text', text: buildUnsupportedVideoNotice(ref.absolutePath, normalizedVideoMime) }]
+      }
+      return [
+        { type: 'text', text: openMediaTag('file', { delivery: 'native', kind: 'video', path: ref.absolutePath }) },
+        {
+          type: 'file',
+          data: { type: 'data', data: native.buffer.toString('base64') },
+          mediaType: native.mediaType,
+          filename: path.basename(ref.absolutePath),
+        },
+        { type: 'text', text: NATIVE_MEDIA_ANALYSIS_NOTE },
+      ]
+    } catch (err) {
+      abortSignal?.throwIfAborted()
+      return [{ type: 'text', text: `[Failed to attach video ${ref.raw}: ${errorMessage(err)}]` }]
+    }
   }
 
   // Image bytes are normalized before either model delivery or OCR. This is
@@ -684,12 +890,17 @@ function hasCompleteLocalFile(parts: IngestedPart[], filePath: string): boolean 
   return parts.some((part) => {
     if (part.type !== 'text' || !part.text.startsWith('<<file ')) return false
     const openingEnd = part.text.indexOf('>>')
-    if (openingEnd === -1 || !part.text.slice(0, openingEnd).includes(pathAttribute)) return false
+    if (openingEnd === -1) return false
+    const opening = part.text.slice(0, openingEnd)
+    if (!opening.includes(pathAttribute)) return false
     if (part.text.indexOf('<</file>>', openingEnd + 2) !== -1) return true
-    return (
-      part.text.slice(0, openingEnd).includes('kind="image"') &&
-      parts.some((candidate) => candidate.type === 'file' && candidate.mediaType.startsWith('image/'))
-    )
+    if (opening.includes('kind="image"')) {
+      return parts.some((candidate) => candidate.type === 'file' && candidate.mediaType.startsWith('image/'))
+    }
+    if (opening.includes('delivery="native"')) {
+      return parts.some((candidate) => candidate.type === 'file')
+    }
+    return false
   })
 }
 

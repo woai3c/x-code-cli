@@ -17,7 +17,7 @@ export function isSupportedAudioPath(filePath: string): boolean {
 }
 
 export function isSupportedAudioBytes(mime: string, sample: Buffer): boolean {
-  const normalized = mime.toLowerCase()
+  const normalized = (mime.split(';', 1)[0] ?? '').trim().toLowerCase()
   if (
     normalized === 'audio/mpeg' ||
     normalized === 'audio/mp3' ||
@@ -32,4 +32,13 @@ export function isSupportedAudioBytes(mime: string, sample: Buffer): boolean {
   }
   if (normalized !== 'audio/ogg' && normalized !== 'application/ogg') return false
   return sample.includes(Buffer.from([0x01, 0x76, 0x6f, 0x72, 0x62, 0x69, 0x73]))
+}
+
+/** Audio MIME types recognized for native multimodal delivery (e.g. Gemini)
+ *  even when the bundled local Whisper decoder does not decode them. */
+const NATIVE_AUDIO_MIMES = new Set(['audio/aac', 'audio/aiff', 'audio/ogg', 'audio/webm'])
+
+export function isRecognizedNativeAudioMime(mime: string): boolean {
+  const normalized = (mime.split(';', 1)[0] ?? '').trim().toLowerCase()
+  return NATIVE_AUDIO_MIMES.has(normalized)
 }

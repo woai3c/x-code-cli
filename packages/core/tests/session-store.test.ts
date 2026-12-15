@@ -1243,4 +1243,72 @@ describe('session-store: forkSession', () => {
     expect(loaded?.memoryGeneration).toBe(1)
     expect(loaded?.memoryRecallTombstones).toEqual([])
   })
+
+  it('omits large native non-image media payloads from persisted JSONL while keeping them live in memory', async () => {
+    const state = createLoopState()
+    state.sessionId = '20261214-230000-000'
+    state.taskSlug = 'large-native-media'
+    const largeAudioBase64 = Buffer.alloc(300 * 1024, 0x41).toString('base64')
+    const smallPdfBase64 = Buffer.from('%PDF-1.4\nsmall').toString('base64')
+    state.messages = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '<<file delivery="native" kind="audio" path="/tmp/meeting.wav">>' },
+          {
+            type: 'file',
+            data: { type: 'data', data: largeAudioBase64 },
+            mediaType: 'audio/wav',
+            filename: 'meeting.wav',
+          },
+          {
+            type: 'file',
+            data: { type: 'data', data: smallPdfBase64 },
+            mediaType: 'application/pdf',
+            filename: 'tiny.pdf',
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'tc-video',
+            toolName: 'readFile',
+            output: {
+              type: 'content',
+              value: [
+                { type: 'text', text: '<<file delivery="native" kind="video" path="/tmp/clip.mp4">>' },
+                {
+                  type: 'file',
+                  data: { type: 'data', data: largeAudioBase64 },
+                  mediaType: 'video/mp4',
+                  filename: 'clip.mp4',
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ] as never[]
+
+    await appendHeader(state, 'google:gemini-4-hydrogen', 'analyze media')
+    await flushPendingMessages(state)
+
+    // In-memory state keeps the live base64 payloads untouched for the current session.
+    expect(JSON.stringify(state.messages)).toContain(largeAudioBase64)
+
+    // Disk transcript omits multi-hundred-KB binary blobs while keeping clean integrity and small PDFs.
+    const rawJsonl = await fs.readFile(getSessionFilePath(state), 'utf-8')
+    expect(rawJsonl).not.toContain(largeAudioBase64)
+    expect(rawJsonl).toContain('Large native media attachment omitted from session transcript')
+    expect(rawJsonl).toContain(smallPdfBase64)
+
+    const loaded = await loadSession(getSessionFilePath(state))
+    expect(loaded?.transcriptIntegrity).toBe('clean')
+    expect(JSON.stringify(loaded?.messages)).toContain('meeting.wav')
+    expect(JSON.stringify(loaded?.messages)).toContain('clip.mp4')
+    expect(JSON.stringify(loaded?.messages)).toContain(smallPdfBase64)
+  })
 })

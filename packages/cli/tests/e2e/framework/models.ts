@@ -15,12 +15,7 @@ const PROVIDER_MODELS: Record<string, string[]> = {
   DEEPSEEK_API_KEY: ['deepseek:deepseek-flash', 'deepseek:deepseek-v4-pro'],
   ANTHROPIC_API_KEY: ['anthropic:claude-fable-5-2', 'anthropic:claude-sonnet-5-5', 'anthropic:claude-haiku-5-5'],
   OPENAI_API_KEY: ['openai:gpt-6.2-astra', 'openai:gpt-6.2-sol', 'openai:gpt-6.1-terra', 'openai:gpt-6-luna'],
-  GOOGLE_GENERATIVE_AI_API_KEY: [
-    'google:gemini-4-carbon',
-    'google:gemini-4-argon',
-    'google:gemini-4-hydrogen',
-    'google:gemini-3.8-flash',
-  ],
+  GOOGLE_GENERATIVE_AI_API_KEY: ['google:gemini-4-carbon', 'google:gemini-4-hydrogen', 'google:gemini-3.8-flash'],
   XAI_API_KEY: ['xai:grok-4.7', 'xai:grok-4.6', 'xai:grok-4.5'],
   ALIBABA_API_KEY: ['alibaba:qwen4-max', 'alibaba:qwen3.8-max', 'alibaba:qwen3.8-flash'],
   ZHIPU_API_KEY: ['zhipu:glm-5.3', 'zhipu:glm-5.3-flash', 'zhipu:glm-4.7-flash'],

@@ -2,8 +2,10 @@
 //
 // Text files are returned with line numbers. Images and locally rendered PDF
 // pages use tagged image FileParts only when the injected model supports
-// vision; otherwise the shared pipeline returns local OCR text. Original
-// PDF/audio/general binary bytes are never emitted as file-data.
+// vision; otherwise the shared pipeline returns local OCR text. Providers with
+// native tool-result media support (currently Gemini) may receive inline PDF,
+// audio, and video FileParts within the inline byte cap; all other models fall
+// back to the local processing pipeline.
 import { createReadStream } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -15,9 +17,14 @@ import { z } from 'zod'
 import { formatTranscription, transcribeAudio } from '../agent/ingest/audio-transcribe.js'
 import { assertSafeTextContent, inspectFile } from '../agent/ingest/file-classifier.js'
 import type { TextEncoding } from '../agent/ingest/file-classifier.js'
-import { extractOfficeTextResult } from '../agent/ingest/file-ingest.js'
+import { extractOfficeTextResult, readVerifiedNativeMedia } from '../agent/ingest/file-ingest.js'
 import { ocrImage } from '../agent/ingest/image-ocr.js'
-import { BUILT_IN_MEDIA_ANALYSIS_NOTE, toToolResultContent } from '../agent/ingest/local-media.js'
+import {
+  BUILT_IN_MEDIA_ANALYSIS_NOTE,
+  NATIVE_MEDIA_ANALYSIS_NOTE,
+  openMediaTag,
+  toToolResultContent,
+} from '../agent/ingest/local-media.js'
 import { MAX_NOTEBOOK_SOURCE_BYTES, renderNotebookFile } from '../agent/ingest/notebook-render.js'
 import {
   PDF_AUTO_MAX_RENDERED_PAGES,
@@ -26,11 +33,15 @@ import {
   processPdf,
 } from '../agent/ingest/pdf-ingest.js'
 import {
+  NATIVE_MEDIA_INLINE_MAX_BYTES,
   buildUnsupportedImageNotice,
+  buildUnsupportedVideoNotice,
   isModelAcceptedImage,
   isModelAcceptedImageMime,
+  modelSupportsNativeToolMedia,
   modelSupportsVision,
   normalizeImageMime,
+  normalizeNativeMediaMime,
   sniffImageMime,
 } from '../providers/capabilities.js'
 import { FileSizeLimitError, readFileWithinLimit } from '../utils/bounded-read.js'
@@ -40,6 +51,7 @@ import {
   MAX_IMAGE_SOURCE_BYTES,
   buildImageProcessingFailureNotice,
   compressImage,
+  formatBytes,
 } from '../utils/image-compress.js'
 import { truncateUtf8 } from '../utils/index.js'
 import { knownMediaTypeFor } from '../utils/media-type.js'
@@ -269,7 +281,7 @@ export function createReadFileTool(cache?: ReadFileCache, options: ReadFileToolO
     description: `Read a file from the local filesystem by absolute filePath (use listDir for directories).
 
 - Text files return 1-based numbered lines (up to ${LARGE_FILE_LINE_THRESHOLD} lines / ${MAX_READ_BYTES / 1024} KB by default); pass offset and limit to inspect targeted ranges in large files.
-- Supports images, PDFs (use pages e.g. "1-5" up to 20 pages, and pdfMode="visual" for layouts/charts), Office documents, Jupyter notebooks (.ipynb), and local Whisper transcription for MP3/M4A/WAV/FLAC/OGG audio (up to 20 min).
+- Supports images, PDFs (use pages e.g. "1-5" up to 20 pages, and pdfMode="visual" for layouts/charts), Office documents, Jupyter notebooks (.ipynb), audio (native on supported multimodal models, otherwise local Whisper transcription for MP3/M4A/WAV/FLAC/OGG up to 20 min), and video on supported multimodal models.
 - Prefer this tool over external media CLI utilities unless processing fails or format conversion is requested.`,
     inputSchema: z
       .object({
@@ -317,6 +329,31 @@ export function createReadFileTool(cache?: ReadFileCache, options: ReadFileToolO
         if (kind === 'audio') {
           const verdict = await checkReadCache(cache, filePath, false)
           if (verdict && verdict.hit) return verdict.stub
+          const normalizedAudioMime = classification.mediaType
+            ? normalizeNativeMediaMime(classification.mediaType)
+            : undefined
+          if (normalizedAudioMime && modelSupportsNativeToolMedia(options.modelId, 'audio', normalizedAudioMime)) {
+            const stats = await fs.stat(filePath)
+            if (stats.size <= NATIVE_MEDIA_INLINE_MAX_BYTES) {
+              const native = await readVerifiedNativeMedia(filePath, 'audio', options.modelId, abortSignal)
+              if (native.ok) {
+                if (verdict && !verdict.hit) cache?.set(filePath, verdict.entry)
+                return {
+                  type: 'content',
+                  value: [
+                    { type: 'text', text: openMediaTag('file', { delivery: 'native', kind: 'audio', path: filePath }) },
+                    {
+                      type: 'file',
+                      data: { type: 'data', data: native.buffer.toString('base64') },
+                      mediaType: native.mediaType,
+                      filename: path.basename(filePath),
+                    },
+                    { type: 'text', text: NATIVE_MEDIA_ANALYSIS_NOTE },
+                  ],
+                }
+              }
+            }
+          }
           const result = await transcribeAudio(filePath, {
             abortSignal,
             onNotice: (msg) => reportProgress(toolCallId, msg),
@@ -332,6 +369,48 @@ export function createReadFileTool(cache?: ReadFileCache, options: ReadFileToolO
           }
           if (verdict && !verdict.hit) cache?.set(filePath, verdict.entry)
           return formatted
+        }
+
+        if (kind === 'video') {
+          const normalizedVideoMime = classification.mediaType
+            ? normalizeNativeMediaMime(classification.mediaType)
+            : null
+          if (!normalizedVideoMime || !modelSupportsNativeToolMedia(options.modelId, 'video', normalizedVideoMime)) {
+            return buildUnsupportedVideoNotice(filePath, normalizedVideoMime)
+          }
+          const verdict = await checkReadCache(cache, filePath, false)
+          if (verdict && verdict.hit) return verdict.stub
+          const stats = await fs.stat(filePath)
+          if (stats.size > NATIVE_MEDIA_INLINE_MAX_BYTES) {
+            return (
+              `[Video ${filePath} is too large to inline (${formatBytes(stats.size)}, ` +
+              `cap ${formatBytes(NATIVE_MEDIA_INLINE_MAX_BYTES)}).]`
+            )
+          }
+          const native = await readVerifiedNativeMedia(filePath, 'video', options.modelId, abortSignal)
+          if (!native.ok) {
+            if (native.reason === 'too-large') {
+              return (
+                `[Video ${filePath} is too large to inline (${formatBytes(native.observedBytes)}, ` +
+                `cap ${formatBytes(NATIVE_MEDIA_INLINE_MAX_BYTES)}).]`
+              )
+            }
+            return `[Video ${filePath} has an unsupported or unrecognized format.]`
+          }
+          if (verdict && !verdict.hit) cache?.set(filePath, verdict.entry)
+          return {
+            type: 'content',
+            value: [
+              { type: 'text', text: openMediaTag('file', { delivery: 'native', kind: 'video', path: filePath }) },
+              {
+                type: 'file',
+                data: { type: 'data', data: native.buffer.toString('base64') },
+                mediaType: native.mediaType,
+                filename: path.basename(filePath),
+              },
+              { type: 'text', text: NATIVE_MEDIA_ANALYSIS_NOTE },
+            ],
+          }
         }
 
         if (kind === 'image') {
@@ -397,6 +476,34 @@ export function createReadFileTool(cache?: ReadFileCache, options: ReadFileToolO
         }
 
         if (kind === 'pdf') {
+          if (
+            pages === undefined &&
+            (!pdfMode || pdfMode === 'auto') &&
+            modelSupportsNativeToolMedia(options.modelId, 'pdf', 'application/pdf')
+          ) {
+            const verdict = await checkReadCache(cache, filePath, false)
+            if (verdict && verdict.hit) return verdict.stub
+            const stats = await fs.stat(filePath)
+            if (stats.size <= NATIVE_MEDIA_INLINE_MAX_BYTES) {
+              const native = await readVerifiedNativeMedia(filePath, 'pdf', options.modelId, abortSignal)
+              if (native.ok) {
+                if (verdict && !verdict.hit) cache?.set(filePath, verdict.entry)
+                return {
+                  type: 'content',
+                  value: [
+                    { type: 'text', text: openMediaTag('file', { delivery: 'native', kind: 'pdf', path: filePath }) },
+                    {
+                      type: 'file',
+                      data: { type: 'data', data: native.buffer.toString('base64') },
+                      mediaType: native.mediaType,
+                      filename: path.basename(filePath),
+                    },
+                    { type: 'text', text: NATIVE_MEDIA_ANALYSIS_NOTE },
+                  ],
+                }
+              }
+            }
+          }
           let pageRange: { first: number; last: number } | undefined
           if (pages !== undefined) {
             const parsed = parsePdfPageRange(pages)

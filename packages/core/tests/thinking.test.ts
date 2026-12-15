@@ -1,6 +1,7 @@
 import { createDeepSeek } from '@ai-sdk/deepseek'
 import { generateText } from 'ai'
 
+import { PROVIDER_MODELS } from '../src/providers/catalog.js'
 import {
   getReasoningEffort,
   getReasoningLevel,
@@ -32,6 +33,13 @@ describe('reasoning tier eligibility and profiles', () => {
     expect(supportsReasoningTier('alibaba:qwen4-max')).toBe(false)
 
     expect(getReasoningTierOptions('google:gemini-4-carbon')?.map((t) => t.value)).toEqual(['low', 'medium', 'high'])
+    expect(getReasoningTierOptions('deepseek:deepseek-flash')?.map((t) => t.value)).toEqual([
+      'none',
+      'low',
+      'high',
+      'max',
+    ])
+    expect(PROVIDER_MODELS.google?.map((m) => m.id)).not.toContain('google:gemini-4-argon')
     expect(getReasoningTierOptions('openai:gpt-6.2-sol')?.map((t) => t.value)).toEqual([
       'low',
       'medium',
@@ -81,6 +89,8 @@ describe('getReasoningLevel and getThinkingProviderOptions', () => {
 
     expect(getReasoningLevel('moonshotai:kimi-k3.1-pro', false, 'max')).toBe('xhigh')
     expect(getReasoningLevel('deepseek:deepseek-flash', false, 'max')).toBeUndefined()
+    expect(getReasoningLevel('deepseek:deepseek-flash', true, 'none')).toBe('none')
+    expect(getThinkingProviderOptions('deepseek:deepseek-flash', true, 'none')).toEqual({})
     expect(getThinkingProviderOptions('deepseek:deepseek-flash', true, 'max')).toEqual({
       deepseek: { reasoningEffort: 'max' },
     })
@@ -128,5 +138,40 @@ describe('getReasoningLevel and getThinkingProviderOptions', () => {
     expect(result.warnings ?? []).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ feature: 'reasoning' })]),
     )
+  })
+
+  it('sends DeepSeek off tier as thinking disabled without reasoning_effort', async () => {
+    let requestBody: { thinking?: { type?: string }; reasoning_effort?: string } = {}
+    const provider = createDeepSeek({
+      baseURL: 'https://example.test',
+      apiKey: 'test-key',
+      fetch: async (_input, init) => {
+        requestBody = JSON.parse(String(init?.body))
+        return new Response(
+          JSON.stringify({
+            id: 'response-2',
+            object: 'chat.completion',
+            created: 0,
+            model: 'deepseek-flash',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      },
+    })
+    const modelId = 'deepseek:deepseek-flash'
+    const reasoning = getReasoningLevel(modelId, true, 'none')
+    const providerOptions = getThinkingProviderOptions(modelId, true, 'none')
+
+    await generateText({
+      model: provider('deepseek-flash'),
+      messages: [{ role: 'user', content: 'hello' }],
+      ...(reasoning ? { reasoning } : {}),
+      providerOptions: providerOptions as Parameters<typeof generateText>[0]['providerOptions'],
+    })
+
+    expect(requestBody.thinking).toEqual({ type: 'disabled' })
+    expect(requestBody.reasoning_effort).toBeUndefined()
   })
 })

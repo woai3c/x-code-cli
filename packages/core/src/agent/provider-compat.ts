@@ -1,13 +1,24 @@
 // @x-code-cli/core — Provider-specific compatibility shims
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+
 import type { ModelMessage } from 'ai'
 
+import type { NativeMediaKind } from '../providers/capabilities.js'
 import {
+  NATIVE_MEDIA_INLINE_MAX_BYTES,
   buildUnsupportedImageNotice,
+  buildUnsupportedVideoNotice,
   capabilitiesOf,
   isModelAcceptedImage,
   isModelAcceptedImageMime,
+  modelSupportsNativeMedia,
+  modelSupportsNativeToolMedia,
   modelSupportsVision,
+  nativeMediaKindOfMime,
   normalizeImageMime,
+  normalizeNativeMediaMime,
   sniffImageMime,
 } from '../providers/capabilities.js'
 import {
@@ -15,10 +26,17 @@ import {
   MAX_EDGE_PX,
   buildImageProcessingFailureNotice,
   compressImage,
+  formatBytes,
 } from '../utils/image-compress.js'
 import { truncateUtf8 } from '../utils/index.js'
 import { LruCache, bufferFingerprint } from '../utils/lru-cache.js'
+import { MAX_AUDIO_SOURCE_BYTES } from './ingest/audio-limits.js'
+import { formatTranscription, transcribeAudio } from './ingest/audio-transcribe.js'
+import { inspectFileBuffer } from './ingest/file-classifier.js'
 import { ocrImage } from './ingest/image-ocr.js'
+import { toToolResultContent, toUserContentParts } from './ingest/local-media.js'
+import type { ProcessedLocalPart } from './ingest/local-media.js'
+import { MAX_PDF_SOURCE_BYTES, formatPdfReference, processPdf } from './ingest/pdf-ingest.js'
 import { toolMediaUserMessage } from './messages.js'
 import type { ToolImage } from './messages.js'
 
@@ -173,6 +191,180 @@ type CompatImageProjection =
   | { ok: false; notice: string }
 
 const compatImageCache = new LruCache<CompatImageProjection>({ maxEntries: 20 })
+
+type CompatNativeMediaProjection = { ok: true; mimeType: string } | { ok: false; notice: string }
+
+type CompatPdfDowngrade = { ok: true; parts: ProcessedLocalPart[] } | { ok: false }
+
+const compatNativeMediaCache = new LruCache<CompatNativeMediaProjection>({ maxEntries: 20 })
+const audioDowngradeCache = new LruCache<string>({ maxEntries: 20 })
+const pdfDowngradeCache = new LruCache<CompatPdfDowngrade>({ maxEntries: 10 })
+
+function isTaggedInlineData(data: unknown): boolean {
+  if (!data || typeof data !== 'object' || Buffer.isBuffer(data) || data instanceof Uint8Array) return false
+  if (data instanceof ArrayBuffer || data instanceof URL) return false
+  return (data as { type?: string }).type === 'data'
+}
+
+function safeTempExtension(filename: string | undefined, fallback: string): string {
+  const ext = filename ? path.extname(filename).toLowerCase() : ''
+  return /^\.[a-z0-9]{1,8}$/.test(ext) ? ext : fallback
+}
+
+function safeTempPdfName(filename: string | undefined): string {
+  const base = filename ? path.basename(filename).replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '_') : ''
+  const stem = base
+    .replace(/\.pdf$/i, '')
+    .replace(/[. ]+$/g, '')
+    .slice(0, 60)
+  return stem && stem !== '.' && stem !== '..' ? `${stem}.pdf` : 'document.pdf'
+}
+
+async function normalizeCompatNativeMedia(
+  buffer: Buffer,
+  expectedKind: NativeMediaKind,
+  filename: string | undefined,
+  modelId: string,
+  abortSignal?: AbortSignal,
+): Promise<CompatNativeMediaProjection> {
+  abortSignal?.throwIfAborted()
+  if (buffer.length > NATIVE_MEDIA_INLINE_MAX_BYTES) {
+    return {
+      ok: false,
+      notice: `[${expectedKind} attachment omitted: ${filename ?? expectedKind} exceeds the ${formatBytes(NATIVE_MEDIA_INLINE_MAX_BYTES)} inline limit]`,
+    }
+  }
+  const key = `${modelId}:${expectedKind}:${bufferFingerprint(buffer)}`
+  const cached = compatNativeMediaCache.get(key)
+  if (cached) return cached
+
+  const inspected = await inspectFileBuffer(filename ?? `attachment.${expectedKind}`, buffer, abortSignal)
+  let result: CompatNativeMediaProjection
+  if (inspected.kind !== expectedKind || !inspected.mediaType) {
+    result = {
+      ok: false,
+      notice: `[${expectedKind} attachment omitted: ${filename ?? expectedKind} is not a recognized ${expectedKind} payload]`,
+    }
+  } else {
+    const mimeType = normalizeNativeMediaMime(inspected.mediaType)
+    if (!modelSupportsNativeMedia(modelId, expectedKind, mimeType)) {
+      result = {
+        ok: false,
+        notice: `[${expectedKind} attachment omitted: ${filename ?? expectedKind} (${mimeType}) is not accepted by the current model]`,
+      }
+    } else {
+      result = { ok: true, mimeType }
+    }
+  }
+  compatNativeMediaCache.set(key, result)
+  return result
+}
+
+async function downgradeNativeAudioBuffer(
+  buffer: Buffer,
+  filename: string | undefined,
+  abortSignal?: AbortSignal,
+): Promise<string> {
+  abortSignal?.throwIfAborted()
+  if (buffer.length > MAX_AUDIO_SOURCE_BYTES) {
+    return `[Audio attachment omitted (${filename ?? 'audio'}): exceeds the ${formatBytes(MAX_AUDIO_SOURCE_BYTES)} local transcription limit.]`
+  }
+  const key = bufferFingerprint(buffer)
+  const cached = audioDowngradeCache.get(key)
+  if (cached != null) return cached
+
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-compat-audio-'))
+  const tempFile = path.join(tempDir, `input${safeTempExtension(filename, '.audio')}`)
+  try {
+    await fs.writeFile(tempFile, buffer)
+    const result = await transcribeAudio(tempFile, { abortSignal })
+    const rendered =
+      typeof result === 'string'
+        ? `[Audio attachment could not be transcribed locally for the current model (${filename ?? 'audio'}): ${result}]`
+        : (() => {
+            const rawText = formatTranscription(result, filename ?? 'audio')
+            const bounded =
+              Buffer.byteLength(rawText, 'utf-8') <= MAX_COMPAT_OCR_BYTES
+                ? rawText
+                : truncateUtf8(rawText, MAX_COMPAT_OCR_BYTES) + '\n[Local audio transcription truncated at 256 KB.]'
+            return `[Audio replaced by local Whisper transcription — the current model cannot natively process audio.]\n${bounded}`
+          })()
+    audioDowngradeCache.set(key, rendered)
+    return rendered
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+async function downgradeNativePdfBuffer(
+  buffer: Buffer,
+  filename: string | undefined,
+  acceptsImages: boolean,
+  modelId: string,
+  abortSignal?: AbortSignal,
+): Promise<ProcessedLocalPart[] | null> {
+  abortSignal?.throwIfAborted()
+  if (buffer.length > MAX_PDF_SOURCE_BYTES) {
+    return [
+      {
+        type: 'text',
+        text: `[PDF attachment omitted (${filename ?? 'document.pdf'}): exceeds the ${formatBytes(MAX_PDF_SOURCE_BYTES)} local processing limit.]`,
+      },
+    ]
+  }
+  const key = `${modelId}:${acceptsImages}:${bufferFingerprint(buffer)}`
+  const cached = pdfDowngradeCache.get(key)
+  if (cached !== null) return cached.ok ? cached.parts : null
+
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-compat-pdf-'))
+  const tempFile = path.join(tempDir, safeTempPdfName(filename))
+  try {
+    await fs.writeFile(tempFile, buffer)
+    const result = await processPdf(tempFile, {
+      vision: acceptsImages,
+      mode: 'auto',
+      maxTextBytes: MAX_COMPAT_OCR_BYTES,
+      abortSignal,
+    })
+    if (result.type === 'error') {
+      pdfDowngradeCache.set(key, { ok: false })
+      return null
+    }
+    if (result.type === 'reference') {
+      const refParts: ProcessedLocalPart[] = [{ type: 'text', text: formatPdfReference(result) }]
+      pdfDowngradeCache.set(key, { ok: true, parts: refParts })
+      return refParts
+    }
+    const parts: ProcessedLocalPart[] = [
+      {
+        type: 'text',
+        text: `[PDF converted locally for the current model (${filename ?? 'document.pdf'}) — the current model does not accept native PDF bytes directly.]`,
+      },
+    ]
+    for (const part of result.parts) {
+      if (part.type === 'text') {
+        parts.push(part)
+        continue
+      }
+      const normalized = await normalizeCompatImage(part.data, modelId, abortSignal)
+      if (!normalized.ok) {
+        parts.push({ type: 'text', text: normalized.notice })
+        continue
+      }
+      parts.push({
+        ...part,
+        data: normalized.data,
+        mediaType: normalized.mimeType as ProcessedLocalPart extends { type: 'image'; mediaType: infer M } ? M : never,
+        filename: normalizedImageFilename(part.filename, normalized.mimeType),
+      })
+    }
+    if (result.continuation) parts.push({ type: 'text', text: formatPdfReference(result.continuation) })
+    pdfDowngradeCache.set(key, { ok: true, parts })
+    return parts
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {})
+  }
+}
 
 async function normalizeCompatImage(
   buffer: Buffer,
@@ -351,12 +543,17 @@ export function stripBinaryPartsFromMessages(
         if (part.type !== 'tool-result') continue
         const output = (part as { output?: MaybeOutput }).output
         if (!output || output.type !== 'content' || !Array.isArray(output.value)) continue
-        const entries = output.value as Array<{ type?: string; mediaType?: string }>
+        const entries = output.value as ToolContentEntry[]
         if (!entries.some((e) => e?.type !== 'text' && e?.type !== 'custom')) continue
         output.value = entries.map((entry) => {
           if (entry?.type === 'text' || entry?.type === 'custom') return entry
           changed = true
-          return { type: 'text', text: buildUnsupportedImageNotice(entry?.mediaType ?? 'unknown') }
+          return {
+            type: 'text',
+            text: isToolImageEntry(entry)
+              ? buildUnsupportedImageNotice(entry?.mediaType ?? 'unknown')
+              : fileNotice(entry?.mediaType),
+          }
         }) as never
       }
     }
@@ -365,9 +562,10 @@ export function stripBinaryPartsFromMessages(
   return changed
 }
 
-/** Build a request-only projection that removes legacy non-image files and
- * OCRs images for text-only models. Canonical session messages are never
- * mutated by this compatibility pass. */
+/** Build a request-only projection that preserves supported native media,
+ *  lazily downgrades native PDF/audio/images when switching to models that
+ *  do not accept them natively, and removes unsupported legacy files.
+ *  Canonical session messages are never mutated by this compatibility pass. */
 export async function downgradeBinaryPartsForProvider(
   messages: ModelMessage[],
   modelId: string,
@@ -450,6 +648,69 @@ export async function downgradeBinaryPartsForProvider(
             })
             continue
           }
+          const nativeKind = nativeMediaKindOfMime(mediaType)
+          if (nativeKind && modelSupportsNativeMedia(modelId, nativeKind, mediaType)) {
+            const buffer = filePartToBuffer(file)
+            if (!buffer) {
+              rewritten.push({
+                type: 'text',
+                text: `[${nativeKind} attachment omitted: payload could not be decoded]`,
+              })
+              continue
+            }
+            const verified = await normalizeCompatNativeMedia(buffer, nativeKind, file.filename, modelId, abortSignal)
+            if (!verified.ok) {
+              rewritten.push({ type: 'text', text: verified.notice })
+              continue
+            }
+            const declaredMime = normalizeNativeMediaMime(mediaType)
+            rewritten.push(
+              isTaggedInlineData(file.data) && declaredMime === verified.mimeType
+                ? part
+                : {
+                    ...file,
+                    data: { type: 'data', data: buffer.toString('base64') },
+                    mediaType: verified.mimeType,
+                  },
+            )
+            continue
+          }
+          if (nativeKind === 'video') {
+            rewritten.push({
+              type: 'text',
+              text: buildUnsupportedVideoNotice(
+                file.filename ?? 'video attachment',
+                normalizeNativeMediaMime(mediaType),
+              ),
+            })
+            continue
+          }
+          if (nativeKind === 'audio' && isTaggedInlineData(file.data)) {
+            const buffer = filePartToBuffer(file)
+            if (buffer) {
+              rewritten.push({
+                type: 'text',
+                text: await downgradeNativeAudioBuffer(buffer, file.filename, abortSignal),
+              })
+              continue
+            }
+          }
+          if (nativeKind === 'pdf' && isTaggedInlineData(file.data)) {
+            const buffer = filePartToBuffer(file)
+            if (buffer) {
+              const converted = await downgradeNativePdfBuffer(
+                buffer,
+                file.filename,
+                acceptsImages,
+                modelId,
+                abortSignal,
+              )
+              if (converted) {
+                rewritten.push(...toUserContentParts(converted))
+                continue
+              }
+            }
+          }
           rewritten.push({
             type: 'text',
             text: `[Legacy file attachment omitted: ${file.filename ?? (mediaType || 'unknown')} — reattach or read the original path to process it locally.]`,
@@ -510,6 +771,78 @@ export async function downgradeBinaryPartsForProvider(
               text: `[Image replaced by local OCR — the current model cannot natively see images.]\n${text}`,
             })
             continue
+          }
+          if (entry.type === 'file') {
+            const entryMediaType = entry.mediaType?.toLowerCase() ?? ''
+            const nativeKind = nativeMediaKindOfMime(entryMediaType)
+            if (nativeKind && modelSupportsNativeToolMedia(modelId, nativeKind, entryMediaType)) {
+              const buffer = filePartToBuffer(entry)
+              if (!buffer) {
+                rewritten.push({
+                  type: 'text',
+                  text: `[${nativeKind} attachment omitted: payload could not be decoded]`,
+                })
+                continue
+              }
+              const verified = await normalizeCompatNativeMedia(
+                buffer,
+                nativeKind,
+                entry.filename,
+                modelId,
+                abortSignal,
+              )
+              if (!verified.ok) {
+                rewritten.push({ type: 'text', text: verified.notice })
+                continue
+              }
+              const declaredMime = normalizeNativeMediaMime(entryMediaType)
+              rewritten.push(
+                isTaggedInlineData(entry.data) && declaredMime === verified.mimeType
+                  ? entry
+                  : {
+                      ...entry,
+                      data: { type: 'data', data: buffer.toString('base64') },
+                      mediaType: verified.mimeType,
+                    },
+              )
+              continue
+            }
+            if (nativeKind === 'video') {
+              rewritten.push({
+                type: 'text',
+                text: buildUnsupportedVideoNotice(
+                  entry.filename ?? 'video attachment',
+                  normalizeNativeMediaMime(entryMediaType),
+                ),
+              })
+              continue
+            }
+            if (nativeKind === 'audio' && isTaggedInlineData(entry.data)) {
+              const buffer = filePartToBuffer(entry)
+              if (buffer) {
+                rewritten.push({
+                  type: 'text',
+                  text: await downgradeNativeAudioBuffer(buffer, entry.filename, abortSignal),
+                })
+                continue
+              }
+            }
+            if (nativeKind === 'pdf' && isTaggedInlineData(entry.data)) {
+              const buffer = filePartToBuffer(entry)
+              if (buffer) {
+                const converted = await downgradeNativePdfBuffer(
+                  buffer,
+                  entry.filename,
+                  acceptsImages,
+                  modelId,
+                  abortSignal,
+                )
+                if (converted) {
+                  rewritten.push(...toToolResultContent(converted).value)
+                  continue
+                }
+              }
+            }
           }
           const isLegacyFileEntry =
             entry.type === 'file' ||

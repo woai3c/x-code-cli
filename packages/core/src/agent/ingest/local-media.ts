@@ -20,6 +20,11 @@ export const BUILT_IN_MEDIA_ANALYSIS_NOTE =
   'transcribe, or independently validate values from this attachment. Use external programs only if the built-in ' +
   'pipeline reports a failure, or the user explicitly asks for conversion, codec diagnostics, or independent validation.]'
 
+export const NATIVE_MEDIA_ANALYSIS_NOTE =
+  '[Native file attachment supplied directly to the model. Analyze the supplied content directly. ' +
+  'Do not invoke readFile, shell, Node.js, Python, FFmpeg, or other external programs merely to re-read, parse, OCR, ' +
+  'or transcribe this attachment unless the user explicitly asks for conversion, codec diagnostics, or external tooling.]'
+
 export function escapeMediaAttribute(value: string): string {
   return value
     .replace(/&/g, '&amp;')

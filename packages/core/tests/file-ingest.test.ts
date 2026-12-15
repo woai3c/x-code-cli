@@ -19,6 +19,8 @@ import {
   ingestFile,
 } from '../src/agent/ingest/file-ingest.js'
 import { disposeOcrWorker } from '../src/agent/ingest/image-ocr.js'
+import { NATIVE_MEDIA_INLINE_MAX_BYTES, capabilitiesOf } from '../src/providers/capabilities.js'
+import { createReadFileTool } from '../src/tools/read-file.js'
 
 const extractOfficeText = async (filePath: string) => (await extractOfficeTextResult(filePath)).text
 
@@ -138,9 +140,30 @@ describe('extractFileReferences', () => {
     expect(extractFileReferences('compare /api/v1 route against packages/core/src/foo.ts')).toEqual([])
   })
 
-  it.each(['/tmp/file.txt.', '/tmp/file.txt:'])('strips sentence punctuation from %s', (input) => {
+  it.each(['/tmp/file.txt.', '/tmp/file.txt:', '/tmp/file.txt。'])('strips sentence punctuation from %s', (input) => {
     expect(extractFileReferences(input)).toEqual([
       { raw: '/tmp/file.txt', absolutePath: path.normalize('/tmp/file.txt') },
+    ])
+  })
+
+  it('strips trailing sentence punctuation from unquoted @-mentions while preserving path brackets and dot segments', () => {
+    expect(
+      extractFileReferences('Watch @/tmp/sample.mp4. Also check (see @/tmp/report.md) and @/tmp/notes.txt。'),
+    ).toEqual([
+      { raw: '@/tmp/sample.mp4', absolutePath: path.normalize('/tmp/sample.mp4') },
+      { raw: '@/tmp/report.md', absolutePath: path.normalize('/tmp/report.md') },
+      { raw: '@/tmp/notes.txt', absolutePath: path.normalize('/tmp/notes.txt') },
+    ])
+    expect(extractFileReferences('check @routes/[id] and (see @notes/copy(1)) and @src/..')).toEqual([
+      { raw: '@routes/[id]', absolutePath: path.resolve('routes/[id]') },
+      { raw: '@notes/copy(1)', absolutePath: path.resolve('notes/copy(1)') },
+      { raw: '@src/..', absolutePath: path.resolve('src/..') },
+    ])
+    expect(extractFileReferences('（看 @notes/报告（1））')).toEqual([
+      { raw: '@notes/报告（1）', absolutePath: path.resolve('notes/报告（1）') },
+    ])
+    expect(extractFileReferences('keep literal @"file.txt."')).toEqual([
+      { raw: '@"file.txt."', absolutePath: path.resolve('file.txt.') },
     ])
   })
 
@@ -772,6 +795,84 @@ describe('ingestFile', () => {
     expect(parts).toHaveLength(1)
     expect(parts[0]).toMatchObject({ type: 'text', text: expect.stringContaining('mock local OCR result') })
     expect(JSON.stringify(parts)).toContain('current model cannot natively see images')
+  })
+
+  it('delivers small video natively to Gemini and rejects video cleanly for non-video models or oversized files', async () => {
+    const mp4Bytes = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00, 0x69, 0x73, 0x6f,
+      0x6d, 0x6d, 0x70, 0x34, 0x31,
+    ])
+    const videoFile = path.join(tmpDir, 'demo.mp4')
+    const oversizedVideo = path.join(tmpDir, 'large-demo.mp4')
+    await fs.writeFile(videoFile, mp4Bytes)
+    await fs.writeFile(oversizedVideo, mp4Bytes)
+    await fs.truncate(oversizedVideo, NATIVE_MEDIA_INLINE_MAX_BYTES + 1)
+
+    try {
+      const geminiId = 'google:gemini-4-hydrogen'
+      const cache = new Map<string, { mtimeMs: number; size: number }>()
+      const attached = await buildUserContent(
+        `review @${videoFile}`,
+        capabilitiesOf(geminiId),
+        undefined,
+        undefined,
+        undefined,
+        geminiId,
+        cache,
+      )
+      expect(Array.isArray(attached)).toBe(true)
+      if (!Array.isArray(attached)) return
+      expect(attached).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: 'file', mediaType: 'video/mp4', filename: 'demo.mp4' }),
+          expect.objectContaining({ type: 'text', text: expect.stringContaining('delivery="native"') }),
+        ]),
+      )
+      expect(cache.has(videoFile)).toBe(true)
+
+      const geminiTool = createReadFileTool(undefined, { modelId: geminiId })
+      const nativeTool = await geminiTool.execute!({ filePath: videoFile }, {
+        toolCallId: 'gemini-video',
+        messages: [],
+        abortSignal: undefined,
+      } as never)
+      expect(nativeTool).toMatchObject({
+        type: 'content',
+        value: expect.arrayContaining([expect.objectContaining({ type: 'file', mediaType: 'video/mp4' })]),
+      })
+
+      const deepseekParts = await ingestFile(
+        { raw: `@${videoFile}`, absolutePath: videoFile },
+        capabilitiesOf('deepseek:deepseek-flash'),
+        undefined,
+        undefined,
+        undefined,
+        'deepseek:deepseek-flash',
+      )
+      expect(deepseekParts.every((part) => part.type === 'text')).toBe(true)
+      expect(JSON.stringify(deepseekParts)).toContain('does not natively support video inputs')
+
+      const deepseekTool = createReadFileTool(undefined, { modelId: 'deepseek:deepseek-flash' })
+      const unsupportedTool = await deepseekTool.execute!({ filePath: videoFile }, {
+        toolCallId: 'deepseek-video',
+        messages: [],
+        abortSignal: undefined,
+      } as never)
+      expect(String(unsupportedTool)).toContain('does not natively support video inputs')
+
+      const oversizedParts = await ingestFile(
+        { raw: `@${oversizedVideo}`, absolutePath: oversizedVideo },
+        capabilitiesOf(geminiId),
+        undefined,
+        undefined,
+        undefined,
+        geminiId,
+      )
+      expect(oversizedParts.every((part) => part.type === 'text')).toBe(true)
+      expect(JSON.stringify(oversizedParts)).toContain('too large to inline')
+    } finally {
+      await Promise.all([fs.rm(videoFile, { force: true }), fs.rm(oversizedVideo, { force: true })])
+    }
   })
 })
 

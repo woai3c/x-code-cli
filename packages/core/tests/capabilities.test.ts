@@ -4,6 +4,8 @@ import {
   capabilitiesOf,
   isModelAcceptedImage,
   isModelAcceptedImageMime,
+  modelSupportsNativeMedia,
+  modelSupportsNativeToolMedia,
   modelSupportsVision,
 } from '../src/providers/capabilities.js'
 import { PROVIDERS } from '../src/providers/catalog.js'
@@ -59,5 +61,34 @@ describe('provider image MIME and transport policy', () => {
     }
     expect(capabilitiesOf('custom:whatever').toolImageTransport).toBe('unsupported')
     expect(capabilitiesOf('unknownprovider:whatever').toolImageTransport).toBe('unsupported')
+  })
+
+  it('enables native PDF, audio, and video passthrough only for Gemini with closed MIME policies', () => {
+    expect(capabilitiesOf('google:gemini-4-hydrogen')).toMatchObject({
+      image: true,
+      pdf: true,
+      audio: true,
+      video: true,
+    })
+    expect(modelSupportsNativeMedia('google:gemini-4-hydrogen', 'pdf', 'application/pdf')).toBe(true)
+    expect(modelSupportsNativeMedia('gemini', 'audio', 'audio/x-wav')).toBe(true)
+    expect(modelSupportsNativeMedia('google:gemini-4-carbon', 'audio', 'audio/ogg; codecs=opus')).toBe(true)
+    expect(modelSupportsNativeMedia('google:gemini-4-hydrogen', 'video', 'video/mp4')).toBe(true)
+    expect(modelSupportsNativeMedia('google:gemini-4-hydrogen', 'video', 'video/vnd.avi')).toBe(true)
+    expect(modelSupportsNativeMedia('google:gemini-4-hydrogen', 'video', 'video/matroska')).toBe(false)
+    expect(modelSupportsNativeToolMedia('google:gemini-4-hydrogen', 'video', 'video/mp4')).toBe(true)
+
+    for (const id of [
+      undefined,
+      'deepseek:deepseek-flash',
+      'deepseek:deepseek-v4-pro',
+      'anthropic:claude-sonnet-5-5',
+      'openai:gpt-6.2-sol',
+    ]) {
+      expect(modelSupportsNativeMedia(id, 'pdf', 'application/pdf'), String(id)).toBe(false)
+      expect(modelSupportsNativeMedia(id, 'audio', 'audio/wav'), String(id)).toBe(false)
+      expect(modelSupportsNativeMedia(id, 'video', 'video/mp4'), String(id)).toBe(false)
+      expect(modelSupportsNativeToolMedia(id, 'pdf', 'application/pdf'), String(id)).toBe(false)
+    }
   })
 })

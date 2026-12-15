@@ -24,6 +24,7 @@ import type { ModelMessage } from 'ai'
 
 import { resetMemoryRecallWindow } from '../../knowledge/memory/recall-state.js'
 import type { MemoryRecallAttachment, MemoryRecallTombstone } from '../../knowledge/memory/types.js'
+import { nativeMediaKindOfMime } from '../../providers/capabilities.js'
 import { BROWSER_VISUAL_CHECK_TOOL_NAME } from '../../tools/browser-visual-check.js'
 import type {
   ContextSecurityState,
@@ -32,6 +33,7 @@ import type {
   TokenUsage,
   TrackedModelMessage,
 } from '../../types/index.js'
+import { formatBytes } from '../../utils/image-compress.js'
 import { generateTimestampId } from '../../utils/index.js'
 import { extractText } from '../../utils/message-helpers.js'
 import { ensureProjectStorageDir, projectStorageDir } from '../../utils/project-storage.js'
@@ -57,6 +59,10 @@ import type { CheckpointEntry } from './snapshot.js'
 const SESSIONS_SUBDIR = 'sessions'
 const OMITTED_VISUAL_CHECK_IMAGE = '[browserVisualCheck screenshot omitted from session storage]'
 const BINARY_TOOL_OUTPUT_TYPES = new Set(['file', 'file-data', 'image', 'image-data', 'media'])
+/** Non-image inline media (PDF, audio, video) larger than this raw-byte cap is
+ *  omitted from resumable JSONL transcripts to prevent multi-MB session bloat
+ *  while staying intact in live in-memory session state. */
+const MAX_PERSISTED_NON_IMAGE_MEDIA_BYTES = 256 * 1024
 
 function sessionsDir(cwd: string = process.cwd()): string {
   return path.join(projectStorageDir(cwd), SESSIONS_SUBDIR)
@@ -253,30 +259,87 @@ interface PersistedToolResultPart {
   }
 }
 
-/** Keep the live screenshot in memory for the model's next request, but never
- *  copy its base64 payload into the project's resumable JSONL transcript. */
+type PersistedFilePartLike = {
+  type?: string
+  data?: unknown
+  mediaType?: string
+  filename?: string
+}
+
+function estimateBase64Bytes(encoded: string): number {
+  const commaIdx = encoded.indexOf(',')
+  const payload = encoded.startsWith('data:') && commaIdx > 0 ? encoded.slice(commaIdx + 1) : encoded
+  const trimmed = payload.trim()
+  if (trimmed.length === 0) return 0
+  const padding = trimmed.endsWith('==') ? 2 : trimmed.endsWith('=') ? 1 : 0
+  return Math.max(0, Math.floor((trimmed.length * 3) / 4) - padding)
+}
+
+function largeNativeMediaPlaceholder(entry: PersistedFilePartLike): { type: 'text'; text: string } | null {
+  if (entry?.type !== 'file' || typeof entry.mediaType !== 'string') return null
+  if (!nativeMediaKindOfMime(entry.mediaType)) return null
+  const data = entry.data as { type?: string; data?: unknown } | undefined
+  if (!data || typeof data !== 'object' || data.type !== 'data' || typeof data.data !== 'string') return null
+  const rawBytes = estimateBase64Bytes(data.data)
+  if (rawBytes <= MAX_PERSISTED_NON_IMAGE_MEDIA_BYTES) return null
+  const label = entry.filename ? `${entry.filename}, ${entry.mediaType}` : entry.mediaType
+  return {
+    type: 'text',
+    text: `[Large native media attachment omitted from session transcript (${label}, ${formatBytes(rawBytes)}) — reattach or read the original path if needed after resume.]`,
+  }
+}
+
+/** Keep live screenshots and large native media payloads in memory for the
+ *  current session, but never copy them into the project's resumable JSONL
+ *  transcript where multi-MB base64 lines would bloat disk storage. */
 function persistenceSafeMessage(message: ModelMessage): ModelMessage {
-  if (message.role !== 'tool' || !Array.isArray(message.content)) return message
+  if (!Array.isArray(message.content)) return message
+
+  if (message.role === 'user' || message.role === 'assistant') {
+    let changed = false
+    const content = (message.content as PersistedFilePartLike[]).map((part) => {
+      const placeholder = largeNativeMediaPlaceholder(part)
+      if (!placeholder) return part
+      changed = true
+      return placeholder
+    })
+    return changed ? ({ ...message, content } as ModelMessage) : message
+  }
+
+  if (message.role !== 'tool') return message
   let changed = false
   const content = (message.content as PersistedToolResultPart[]).map((part) => {
-    if (
-      part?.type !== 'tool-result' ||
-      part.toolName !== BROWSER_VISUAL_CHECK_TOOL_NAME ||
-      part.output?.type !== 'content' ||
-      !Array.isArray(part.output.value)
-    ) {
+    if (part?.type !== 'tool-result' || part.output?.type !== 'content' || !Array.isArray(part.output.value)) {
       return part
     }
-    const retained = (part.output.value as Array<{ type?: string }>).filter(
-      (entry) => !entry?.type || !BINARY_TOOL_OUTPUT_TYPES.has(entry.type),
-    )
-    if (retained.length === part.output.value.length) return part
+    if (part.toolName === BROWSER_VISUAL_CHECK_TOOL_NAME) {
+      const retained = (part.output.value as Array<{ type?: string }>).filter(
+        (entry) => !entry?.type || !BINARY_TOOL_OUTPUT_TYPES.has(entry.type),
+      )
+      if (retained.length === part.output.value.length) return part
+      changed = true
+      return {
+        ...part,
+        output: {
+          ...part.output,
+          value: [...retained, { type: 'text', text: OMITTED_VISUAL_CHECK_IMAGE }],
+        },
+      }
+    }
+    let partChanged = false
+    const sanitized = (part.output.value as PersistedFilePartLike[]).map((entry) => {
+      const placeholder = largeNativeMediaPlaceholder(entry)
+      if (!placeholder) return entry
+      partChanged = true
+      return placeholder
+    })
+    if (!partChanged) return part
     changed = true
     return {
       ...part,
       output: {
         ...part.output,
-        value: [...retained, { type: 'text', text: OMITTED_VISUAL_CHECK_IMAGE }],
+        value: sanitized,
       },
     }
   })

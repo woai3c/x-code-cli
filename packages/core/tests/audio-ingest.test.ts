@@ -6,6 +6,7 @@ import path from 'node:path'
 
 import { transcribeAudio } from '../src/agent/ingest/audio-transcribe.js'
 import { buildUserContent, ingestFile } from '../src/agent/ingest/file-ingest.js'
+import { NATIVE_MEDIA_INLINE_MAX_BYTES, capabilitiesOf } from '../src/providers/capabilities.js'
 import { createReadFileTool } from '../src/tools/read-file.js'
 
 vi.mock('../src/agent/ingest/audio-transcribe.js', async (importOriginal) => {
@@ -128,5 +129,85 @@ describe('local audio ingestion', () => {
     expect(JSON.stringify(attachment)).toContain('too large to inline')
     expect(toolResult).toContain('too large')
     expect(JSON.stringify(attachment)).not.toContain('xxxxxxxxxx')
+  })
+
+  it('delivers small audio natively to Gemini without invoking local Whisper and populates readFileCache', async () => {
+    vi.mocked(transcribeAudio).mockClear()
+    const geminiId = 'google:gemini-4-hydrogen'
+    const cache = new Map<string, { mtimeMs: number; size: number }>()
+
+    const attached = await buildUserContent(
+      `listen to @${audioPath}`,
+      capabilitiesOf(geminiId),
+      undefined,
+      undefined,
+      undefined,
+      geminiId,
+      cache,
+    )
+
+    expect(transcribeAudio).not.toHaveBeenCalled()
+    expect(Array.isArray(attached)).toBe(true)
+    if (!Array.isArray(attached)) return
+    expect(attached).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'file', mediaType: 'audio/wav' }),
+        expect.objectContaining({ type: 'text', text: expect.stringContaining('delivery="native"') }),
+      ]),
+    )
+    expect(cache.has(audioPath)).toBe(true)
+
+    const tool = createReadFileTool(cache, { modelId: geminiId })
+    const cachedResult = await tool.execute!({ filePath: audioPath }, {
+      toolCallId: 'gemini-audio-cached',
+      messages: [],
+      abortSignal: undefined,
+    } as never)
+    expect(cachedResult).toContain('full content is already in the conversation above')
+
+    const freshTool = createReadFileTool(undefined, { modelId: geminiId })
+    const nativeToolResult = await freshTool.execute!({ filePath: audioPath }, {
+      toolCallId: 'gemini-audio-direct',
+      messages: [],
+      abortSignal: undefined,
+    } as never)
+    expect(transcribeAudio).not.toHaveBeenCalled()
+    expect(nativeToolResult).toMatchObject({
+      type: 'content',
+      value: expect.arrayContaining([expect.objectContaining({ type: 'file', mediaType: 'audio/wav' })]),
+    })
+  })
+
+  it('falls back to local Whisper for non-Gemini models and oversized Gemini audio', async () => {
+    vi.mocked(transcribeAudio).mockClear()
+    const deepseekParts = await ingestFile(
+      { raw: `@${audioPath}`, absolutePath: audioPath },
+      capabilitiesOf('deepseek:deepseek-flash'),
+      undefined,
+      undefined,
+      undefined,
+      'deepseek:deepseek-flash',
+    )
+    expect(transcribeAudio).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(deepseekParts)).toContain('hello locally')
+
+    const largeAudio = path.join(tempDir, 'large-audio.wav')
+    await fs.writeFile(largeAudio, wavHeader())
+    await fs.truncate(largeAudio, NATIVE_MEDIA_INLINE_MAX_BYTES + 1)
+    try {
+      vi.mocked(transcribeAudio).mockClear()
+      const geminiOversized = await ingestFile(
+        { raw: `@${largeAudio}`, absolutePath: largeAudio },
+        capabilitiesOf('google:gemini-4-hydrogen'),
+        undefined,
+        undefined,
+        undefined,
+        'google:gemini-4-hydrogen',
+      )
+      expect(transcribeAudio).toHaveBeenCalledTimes(1)
+      expect(JSON.stringify(geminiOversized)).toContain('hello locally')
+    } finally {
+      await fs.rm(largeAudio, { force: true })
+    }
   })
 })

@@ -1,21 +1,36 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { createDeepSeek } from '@ai-sdk/deepseek'
+import { createGoogle } from '@ai-sdk/google'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { generateText } from 'ai'
 import type { ModelMessage } from 'ai'
 
 import { collapseStaleToolResults } from '../src/agent/context/tool-result-pruning.js'
+import { transcribeAudio } from '../src/agent/ingest/audio-transcribe.js'
 import { ocrImage } from '../src/agent/ingest/image-ocr.js'
 import {
   downgradeBinaryPartsForProvider,
   reattachToolResultImagesForProvider,
   stripBinaryPartsFromMessages,
 } from '../src/agent/provider-compat.js'
+import { makePdfBuffer } from './helpers/pdf.js'
 
 vi.mock('../src/agent/ingest/image-ocr.js', () => ({
   ocrImage: vi.fn(async () => 'mock compatibility OCR'),
 }))
+
+vi.mock('../src/agent/ingest/audio-transcribe.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/agent/ingest/audio-transcribe.js')>()
+  return {
+    ...actual,
+    transcribeAudio: vi.fn(async () => ({
+      text: 'lazy downgraded audio transcript',
+      language: 'en',
+      segments: [{ t0: 0, t1: 1_000, text: 'lazy downgraded audio transcript' }],
+    })),
+  }
+})
 
 function imageToolResult(toolCallId: string, data: string, toolName = 'readFile'): ModelMessage {
   return {
@@ -77,6 +92,25 @@ describe('stripBinaryPartsFromMessages', () => {
     const output = toolParts[0]!.output.value
     expect(output.map((e) => e.type)).toEqual(['text', 'text'])
     expect(output[1]!.text).toContain('Image omitted')
+
+    const nonImageTool = [
+      {
+        role: 'tool',
+        content: [
+          {
+            type: 'tool-result',
+            toolCallId: 'tc-video',
+            toolName: 'readFile',
+            output: {
+              type: 'content',
+              value: [{ type: 'file', data: { type: 'data', data: 'AAAA' }, mediaType: 'video/mp4' }],
+            },
+          },
+        ],
+      },
+    ] as unknown as ModelMessage[]
+    expect(stripBinaryPartsFromMessages(nonImageTool)).toBe(true)
+    expect(JSON.stringify(nonImageTool)).toContain('File attachment omitted (video/mp4)')
   })
 
   it('returns false and changes nothing when there are no binary parts', () => {
@@ -554,5 +588,166 @@ describe('downgradeBinaryPartsForProvider', () => {
 
     expect(JSON.stringify(requestBody)).toContain('image_url')
     expect(JSON.stringify(requestBody)).not.toContain('input_file')
+  })
+
+  it('preserves native PDF, audio, and video FileParts for Gemini and serializes them as inlineData on the wire', async () => {
+    const pdfBytes = makePdfBuffer([{ text: 'Gemini native PDF content. '.repeat(6) }])
+    const wavBytes = Buffer.alloc(44)
+    wavBytes.write('RIFF', 0, 'ascii')
+    wavBytes.writeUInt32LE(36, 4)
+    wavBytes.write('WAVEfmt ', 8, 'ascii')
+    wavBytes.writeUInt32LE(16, 16)
+    wavBytes.writeUInt16LE(1, 20)
+    wavBytes.writeUInt16LE(1, 22)
+    wavBytes.writeUInt32LE(16_000, 24)
+    wavBytes.writeUInt32LE(32_000, 28)
+    wavBytes.writeUInt16LE(2, 32)
+    wavBytes.writeUInt16LE(16, 34)
+    wavBytes.write('data', 36, 'ascii')
+    const mp4Bytes = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00, 0x69, 0x73, 0x6f,
+      0x6d, 0x6d, 0x70, 0x34, 0x31,
+    ])
+
+    const messages: ModelMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'analyze all three' },
+          {
+            type: 'file',
+            data: { type: 'data', data: pdfBytes.toString('base64') },
+            mediaType: 'application/pdf',
+            filename: 'report.pdf',
+          },
+          {
+            type: 'file',
+            data: { type: 'data', data: wavBytes.toString('base64') },
+            mediaType: 'audio/wav',
+            filename: 'clip.wav',
+          },
+          {
+            type: 'file',
+            data: { type: 'data', data: mp4Bytes.toString('base64') },
+            mediaType: 'video/mp4',
+            filename: 'demo.mp4',
+          },
+        ],
+      },
+    ]
+
+    const projected = await downgradeBinaryPartsForProvider(messages, 'google:gemini-4-hydrogen')
+    expect(projected[0]).toEqual(messages[0])
+
+    let requestBody: unknown
+    const google = createGoogle({
+      apiKey: 'test-key',
+      fetch: async (_input, init) => {
+        requestBody = JSON.parse(String(init?.body))
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2, totalTokenCount: 12 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      },
+    })
+    await generateText({ model: google('gemini-4-hydrogen'), messages: projected })
+
+    const serialized = JSON.stringify(requestBody)
+    expect(serialized).toContain('"mimeType":"application/pdf"')
+    expect(serialized).toContain('"mimeType":"audio/wav"')
+    expect(serialized).toContain('"mimeType":"video/mp4"')
+  })
+
+  it('lazily downgrades native Gemini PDF, audio, and video when switching to DeepSeek without mutating history', async () => {
+    vi.mocked(transcribeAudio).mockClear()
+    const pdfBytes = makePdfBuffer([{ text: 'Cross-model native PDF text layer content. '.repeat(4) }])
+    const wavBytes = Buffer.alloc(44)
+    wavBytes.write('RIFF', 0, 'ascii')
+    wavBytes.writeUInt32LE(36, 4)
+    wavBytes.write('WAVEfmt ', 8, 'ascii')
+    wavBytes.writeUInt32LE(16, 16)
+    wavBytes.writeUInt16LE(1, 20)
+    wavBytes.writeUInt16LE(1, 22)
+    wavBytes.writeUInt32LE(16_000, 24)
+    wavBytes.writeUInt32LE(32_000, 28)
+    wavBytes.writeUInt16LE(2, 32)
+    wavBytes.writeUInt16LE(16, 34)
+    wavBytes.write('data', 36, 'ascii')
+    const mp4Bytes = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00, 0x69, 0x73, 0x6f,
+      0x6d, 0x6d, 0x70, 0x34, 0x31,
+    ])
+
+    const messages: ModelMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'summarize' },
+          {
+            type: 'file',
+            data: { type: 'data', data: pdfBytes.toString('base64') },
+            mediaType: 'application/pdf',
+            filename: 'report.pdf',
+          },
+          {
+            type: 'file',
+            data: { type: 'data', data: wavBytes.toString('base64') },
+            mediaType: 'audio/wav',
+            filename: 'clip.wav',
+          },
+          {
+            type: 'file',
+            data: { type: 'data', data: mp4Bytes.toString('base64') },
+            mediaType: 'video/mp4',
+            filename: 'demo.mp4',
+          },
+        ],
+      },
+    ]
+    const canonical = structuredClone(messages)
+
+    const projected = await downgradeBinaryPartsForProvider(messages, 'deepseek:deepseek-flash')
+    const serialized = JSON.stringify(projected)
+
+    expect(messages).toEqual(canonical)
+    expect(serialized).toContain('PDF page 1 of 1: report.pdf')
+    expect(serialized).toContain('Cross-model native PDF text layer content')
+    expect(serialized).toContain('lazy downgraded audio transcript')
+    expect(serialized).toContain('does not natively support video inputs')
+    expect(serialized).not.toContain('"type":"file"')
+    expect(serialized).not.toContain('application/pdf')
+    expect(serialized).not.toContain('audio/wav')
+    expect(transcribeAudio).toHaveBeenCalledTimes(1)
+
+    // Subsequent turns reuse the cached local downgrade without re-running Whisper.
+    await downgradeBinaryPartsForProvider(messages, 'deepseek:deepseek-v4-pro')
+    expect(transcribeAudio).toHaveBeenCalledTimes(1)
+
+    // Switching back to Gemini still preserves the original native attachments.
+    const backToGemini = await downgradeBinaryPartsForProvider(messages, 'google:gemini-4-hydrogen')
+    expect(backToGemini[0]).toEqual(canonical[0])
+  })
+
+  it('rejects disguised non-video bytes in a video FilePart even for Gemini', async () => {
+    const messages: ModelMessage[] = [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'file',
+            data: { type: 'data', data: Buffer.from('plain text masquerading as video').toString('base64') },
+            mediaType: 'video/mp4',
+            filename: 'fake.mp4',
+          },
+        ],
+      },
+    ]
+
+    const projected = await downgradeBinaryPartsForProvider(messages, 'google:gemini-4-hydrogen')
+    expect(JSON.stringify(projected)).toContain('not a recognized video payload')
+    expect(JSON.stringify(projected)).not.toContain('"type":"file"')
   })
 })

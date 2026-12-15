@@ -112,8 +112,10 @@ export function getReasoningLevel(modelId: string, enabled?: boolean, effort?: s
   // DeepSeek exposes provider-native low/high/max values. Sending the
   // portable max equivalent (`xhigh`) makes the SDK map it back to `max`
   // and emit a compatibility warning, so explicit tiers travel only through
-  // providerOptions.deepseek.reasoningEffort.
-  if (provider === 'deepseek' && effectiveEffort) return undefined
+  // providerOptions.deepseek.reasoningEffort. Disabling thinking (`none`)
+  // still uses top-level `reasoning: 'none'` so the SDK emits
+  // `thinking: { type: 'disabled' }`.
+  if (provider === 'deepseek' && effectiveEffort && effectiveEffort !== 'none') return undefined
   if (effectiveEffort) {
     return TIER_TO_REASONING[effectiveEffort] ?? (effectiveEffort as ReasoningLevel)
   }
@@ -150,7 +152,7 @@ export function getThinkingProviderOptions(
   switch (provider) {
     case 'deepseek': {
       const deepseekEffort = getReasoningEffort(modelId, enabled, effort)
-      return deepseekEffort ? { deepseek: { reasoningEffort: deepseekEffort } } : {}
+      return deepseekEffort && deepseekEffort !== 'none' ? { deepseek: { reasoningEffort: deepseekEffort } } : {}
     }
 
     case 'alibaba':

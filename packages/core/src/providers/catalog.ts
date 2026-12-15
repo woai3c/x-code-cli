@@ -216,9 +216,10 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     ],
     reasoningTiers: [
       {
-        // Flash and V4 Pro support low/high/max; medium/xhigh map to high server-side.
+        // Flash and V4 Pro support none/low/high/max; medium/xhigh map to high server-side.
         modelPattern: /deepseek-(?:flash|v4)/,
         options: [
+          { label: 'Off', value: 'none', description: 'Disable thinking mode' },
           { label: 'Low', value: 'low', description: 'Faster, less reasoning' },
           { label: 'High', value: 'high', description: 'Standard reasoning (default)' },
           { label: 'Max', value: 'max', description: 'Maximum reasoning depth' },
@@ -262,12 +263,6 @@ export const PROVIDERS: readonly ProviderInfo[] = [
         id: 'google:gemini-4-carbon',
         label: 'Gemini 4 Carbon',
         description: 'Strongest reasoning for long-horizon agentic work, 1M context',
-        vision: true,
-      },
-      {
-        id: 'google:gemini-4-argon',
-        label: 'Gemini 4 Argon',
-        description: 'Efficient frontier reasoning model, 1M context',
         vision: true,
       },
       {

@@ -24,6 +24,24 @@ function wavHeader(): Buffer {
   return buffer
 }
 
+function mp4Header(): Buffer {
+  // Minimal ISO BMFF ftyp box with major brand 'isom' (detected as video/mp4 by file-type).
+  return Buffer.from([
+    0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00, 0x69, 0x73, 0x6f,
+    0x6d, 0x6d, 0x70, 0x34, 0x31,
+  ])
+}
+
+function oggOpusHeader(): Buffer {
+  // Minimal OggS page carrying an OpusHead packet (detected as audio/ogg; codecs=opus by file-type).
+  const header = Buffer.alloc(47)
+  header.write('OggS', 0, 'ascii')
+  header[26] = 1
+  header[27] = 19
+  header.write('OpusHead', 28, 'ascii')
+  return header
+}
+
 function utf16be(text: string): Buffer {
   const little = Buffer.from(text, 'utf16le')
   for (let index = 0; index < little.length; index += 2) {
@@ -113,6 +131,21 @@ describe('inspectFile', () => {
     expect(await classifyFile(m4a)).toBe('audio')
     expect((await inspectFile(actualM4a)).kind).toBe('audio')
     expect((await inspectFile(opus)).kind).toBe('binary')
+
+    const actualOpus = path.join(tempDir, 'actual-recording.opus')
+    await fs.writeFile(actualOpus, oggOpusHeader())
+    expect(await inspectFile(actualOpus)).toMatchObject({ kind: 'audio', mediaType: 'audio/ogg' })
+  })
+
+  it('classifies real video bytes while failing closed on disguised or empty video extensions', async () => {
+    const disguisedVideo = path.join(tempDir, 'clip.bin')
+    const fakeMp4 = path.join(tempDir, 'fake.mp4')
+    await Promise.all([fs.writeFile(disguisedVideo, mp4Header()), fs.writeFile(fakeMp4, 'not a video')])
+
+    expect(await inspectFile(disguisedVideo)).toMatchObject({ kind: 'video', mediaType: 'video/mp4' })
+    expect(await classifyFile(disguisedVideo)).toBe('video')
+    expect(await inspectFile(fakeMp4)).toMatchObject({ kind: 'binary' })
+    expect(await classifyFile(fakeMp4)).toBe('video')
   })
 
   it('allows ordinary whitespace controls in text', async () => {

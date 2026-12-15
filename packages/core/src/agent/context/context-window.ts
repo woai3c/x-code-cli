@@ -60,6 +60,7 @@ const MODEL_CONTEXT_WINDOWS: ReadonlyMap<string, number> = new Map([
   ['openai:gpt-6.1-terra', 1050000],
   ['openai:gpt-6-luna', 1050000],
   // Google — the Gemini 4 family and Gemini 3.8 Flash use a 1M window.
+  // gemini-4-argon is deprecated (auto-routes to Carbon) and retained here for session resume.
   ['google:gemini-4-carbon', 1048576],
   ['google:gemini-4-argon', 1048576],
   ['google:gemini-4-hydrogen', 1048576],

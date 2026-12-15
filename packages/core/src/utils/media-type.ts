@@ -19,5 +19,13 @@ export function knownMediaTypeFor(filePath: string): string | null {
   if (ext === '.aiff' || ext === '.aif') return 'audio/aiff'
   if (ext === '.wma') return 'audio/x-ms-wma'
   if (ext === '.webm') return 'audio/webm'
+  // Video
+  if (ext === '.mp4' || ext === '.m4v') return 'video/mp4'
+  if (ext === '.mov') return 'video/quicktime'
+  if (ext === '.mpeg' || ext === '.mpg') return 'video/mpeg'
+  if (ext === '.avi') return 'video/avi'
+  if (ext === '.flv') return 'video/x-flv'
+  if (ext === '.wmv') return 'video/wmv'
+  if (ext === '.3gp') return 'video/3gpp'
   return null
 }

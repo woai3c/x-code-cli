@@ -4,7 +4,9 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
+import { buildUserContent, ingestFile } from '../src/agent/ingest/file-ingest.js'
 import { MAX_PDF_SOURCE_BYTES, extractPdfTextWithFallback, processPdf } from '../src/agent/ingest/pdf-ingest.js'
+import { NATIVE_MEDIA_INLINE_MAX_BYTES, capabilitiesOf } from '../src/providers/capabilities.js'
 import { createReadFileTool } from '../src/tools/read-file.js'
 import { makePdfBuffer } from './helpers/pdf.js'
 
@@ -242,5 +244,69 @@ describe('readFile PDF integration', () => {
     expect(JSON.stringify(result)).toContain('PDF page 2 of 2')
     expect(JSON.stringify(result)).not.toContain('file-data')
     expect(JSON.stringify(result)).not.toContain('application/pdf')
+  })
+
+  it('delivers small PDFs natively to Gemini while keeping explicit page ranges on the local pipeline', async () => {
+    const geminiId = 'google:gemini-4-hydrogen'
+    const cache = new Map<string, { mtimeMs: number; size: number }>()
+
+    const attached = await buildUserContent(
+      `inspect @"${textPdf}"`,
+      capabilitiesOf(geminiId),
+      undefined,
+      undefined,
+      undefined,
+      geminiId,
+      cache,
+    )
+    expect(Array.isArray(attached)).toBe(true)
+    if (!Array.isArray(attached)) return
+    expect(attached).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'file', mediaType: 'application/pdf' }),
+        expect.objectContaining({ type: 'text', text: expect.stringContaining('delivery="native"') }),
+      ]),
+    )
+    expect(cache.has(textPdf)).toBe(true)
+
+    const tool = createReadFileTool(undefined, { modelId: geminiId })
+    const wholePdf = await tool.execute!({ filePath: textPdf }, {
+      toolCallId: 'gemini-pdf-whole',
+      messages: [],
+      abortSignal: undefined,
+    } as never)
+    expect(wholePdf).toMatchObject({
+      type: 'content',
+      value: expect.arrayContaining([expect.objectContaining({ type: 'file', mediaType: 'application/pdf' })]),
+    })
+
+    const singlePage = await tool.execute!({ filePath: textPdf, pages: '2' }, {
+      toolCallId: 'gemini-pdf-page-2',
+      messages: [],
+      abortSignal: undefined,
+    } as never)
+    expect(JSON.stringify(singlePage)).toContain('PDF page 2 of 2')
+    expect(JSON.stringify(singlePage)).not.toContain('application/pdf')
+  })
+
+  it('falls back to local PDF processing when a Gemini PDF exceeds the inline byte ceiling', async () => {
+    const oversizedInlinePdf = path.join(tempDir, 'oversized-inline.pdf')
+    const basePdf = makePdfBuffer([{ text: LONG_TEXT }])
+    const padded = Buffer.concat([basePdf, Buffer.alloc(NATIVE_MEDIA_INLINE_MAX_BYTES + 1024 - basePdf.length, 0x20)])
+    await fs.writeFile(oversizedInlinePdf, padded)
+    try {
+      const parts = await ingestFile(
+        { raw: `@${oversizedInlinePdf}`, absolutePath: oversizedInlinePdf },
+        capabilitiesOf('google:gemini-4-hydrogen'),
+        undefined,
+        undefined,
+        undefined,
+        'google:gemini-4-hydrogen',
+      )
+      expect(JSON.stringify(parts)).toContain('PDF page 1 of 1')
+      expect(JSON.stringify(parts)).not.toContain('application/pdf')
+    } finally {
+      await fs.rm(oversizedInlinePdf, { force: true })
+    }
   })
 })
