@@ -1,3 +1,9 @@
+## v0.6.7 (2026-12-15)
+
+### Features
+
+- add Gemini native media passthrough and DeepSeek off thinking tier (803e6f8)
+
 ## v0.6.6 (2026-12-10)
 
 ### Features
