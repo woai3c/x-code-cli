@@ -1,3 +1,13 @@
+## v0.6.8 (2026-12-21)
+
+### Features
+
+- refresh model catalog for GPT-6.3, Gemini, GLM-5.4, and Qwen4 (4233099)
+
+### Bug Fixes
+
+- prevent background wait indicator from leaking into scrollback (527cfc0)
+
 ## v0.6.7 (2026-12-15)
 
 ### Features
