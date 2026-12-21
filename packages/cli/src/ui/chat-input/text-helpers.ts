@@ -12,10 +12,14 @@ import { charWidth, sliceByWidth, stripAnsi, visualWidth } from '../render/text-
 import type { Cell } from './cells.js'
 
 export function truncateCellRow(cells: Cell[], maxWidth: number): Cell[] {
+  if (maxWidth <= 0) return []
   let w = 0
   for (let i = 0; i < cells.length; i++) {
     if (w + cells[i]!.width > maxWidth) {
       const truncated = cells.slice(0, i)
+      while (truncated.length > 0 && w + 1 > maxWidth) {
+        w -= truncated.pop()!.width
+      }
       if (w + 1 <= maxWidth) {
         truncated.push({ char: GLYPH_ELLIPSIS, style: cells[i]!.style, width: 1 })
       }

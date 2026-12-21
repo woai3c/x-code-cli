@@ -43,8 +43,12 @@ export function textToCells(text: string, style: string): Cell[] {
     }
     return cells
   }
+  // A Cell[] represents a single horizontal terminal row. stripTerminalControls
+  // intentionally preserves LF for multi-line scrollback, so collapse tabs and
+  // line breaks to spaces here to keep vertical cursor motion out of the grid.
+  const singleLine = stripTerminalControls(text.replace(/\t/g, ' ')).replace(/\n/g, ' ')
   const cells: Cell[] = []
-  for (const ch of graphemes(stripTerminalControls(text))) cells.push({ char: ch, style, width: charWidth(ch) })
+  for (const ch of graphemes(singleLine)) cells.push({ char: ch, style, width: charWidth(ch) })
   return cells
 }
 

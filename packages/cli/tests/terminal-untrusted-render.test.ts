@@ -31,6 +31,14 @@ describe('untrusted terminal rendering', () => {
     }
   })
 
+  it('flattens line breaks and tabs inside single-row cell builders', () => {
+    const raw = 'line1\r\nline2\nline3\tcol2'
+    const rendered = renderRowToAnsi(textToCells(raw, '\x1b[0m'))
+
+    expect(rendered).toContain('line1 line2 line3 col2')
+    expect(rendered).not.toMatch(/[\r\n\t]/)
+  })
+
   it('sanitizes ordinary assistant scrollback before renderer styling', () => {
     let output = ''
     writeMessageToStdout(

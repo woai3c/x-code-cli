@@ -26,7 +26,15 @@ interface ScriptedUsage {
 
 export type ScriptedResponse =
   | { type: 'completion'; text: string; chunks?: string[]; chunkDelayMs?: number; usage?: ScriptedUsage }
-  | { type: 'tool-call'; name: string; input: unknown; id?: string; finalText?: string; usage?: ScriptedUsage }
+  | {
+      type: 'tool-call'
+      name: string
+      input: unknown | ((request: CapturedProviderRequest) => unknown)
+      id?: string
+      text?: string
+      finalText?: string
+      usage?: ScriptedUsage
+    }
   | {
       type: 'http-error'
       status: 401 | 403 | 429 | 500 | 503
@@ -237,7 +245,9 @@ export async function startFakeProvider(initialResponses: ScriptedResponse[] = [
       writeSseHeaders(response)
       if (next.type === 'tool-call') {
         const id = next.id ?? 'call_x_code_test'
-        response.write(toolCallSseEvent(next.name, next.input, id))
+        const input = typeof next.input === 'function' ? next.input(entry) : next.input
+        if (next.text) response.write(textSseEvent(next.text))
+        response.write(toolCallSseEvent(next.name, input, id))
         response.write(completionChunk({}, 'tool_calls'))
         response.write(usageChunk(next.usage))
         response.end('data: [DONE]\n\n')

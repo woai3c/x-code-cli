@@ -1,5 +1,14 @@
 import type { Terminal } from '@xterm/headless'
 
+export function terminalBuffer(terminal: Terminal): string[] {
+  const buffer = terminal.buffer.active
+  const lines: string[] = []
+  for (let row = 0; row < buffer.length; row++) {
+    lines.push(buffer.getLine(row)?.translateToString(true).trimEnd() ?? '')
+  }
+  return lines
+}
+
 export function terminalScreen(terminal: Terminal): string[] {
   const buffer = terminal.buffer.active
   const lines: string[] = []

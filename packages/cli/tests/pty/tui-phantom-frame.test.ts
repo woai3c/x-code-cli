@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import type { CapturedProviderRequest } from '../fixtures/fake-provider-server.js'
 import type { TuiHarness } from './harness.js'
 import { occurrences } from './screen.js'
 import { submitInput, typeInput, withTui } from './test-context.js'
@@ -21,6 +22,18 @@ const LONG_CJK =
 function countSeparatorRows(screen: string[]): number {
   // The input box's top/bottom rules: `╭───…╮` / `╰───…╯`.
   return screen.filter((line) => /^[╭╰]─{18,}[╮╯]$/.test(line)).length
+}
+
+function extractShellId(request: CapturedProviderRequest): string {
+  for (let i = request.messages.length - 1; i >= 0; i--) {
+    const msg = request.messages[i]
+    if (!msg || typeof msg !== 'object' || (msg as Record<string, unknown>).role !== 'tool') continue
+    const raw = (msg as Record<string, unknown>).content
+    const content = typeof raw === 'string' ? raw : JSON.stringify(raw ?? '')
+    const match = content.match(/shell ID\s+([a-zA-Z0-9_-]+)/i) ?? content.match(/"shellId"\s*:\s*"([^"]+)"/)
+    if (match?.[1]) return match[1]
+  }
+  throw new Error('Expected shell tool result to contain a background shell ID')
 }
 
 describe('TUI phantom input frame', () => {
@@ -77,4 +90,123 @@ describe('TUI phantom input frame', () => {
       { columns: 100, rows: 32 },
     )
   })
+
+  it('never leaks Waiting for background terminal into scrollback for long multiline commands', async () => {
+    const prefill = Array.from({ length: 30 }, (_, i) => `prefill line ${i}`).join('\n')
+    const longPad = '中文参数校验-long-argument-padding-'.repeat(4)
+    const command = `node -e "\n/* ${longPad} */\nsetTimeout(()=>process.exit(0),6500)"`
+    let shellId = ''
+    const resolveShellId = (request: CapturedProviderRequest) => {
+      if (!shellId) shellId = extractShellId(request)
+      return { shellId }
+    }
+
+    await withTui(
+      'background-wait-long-multiline-no-leak',
+      [
+        { type: 'completion', text: prefill },
+        { type: 'tool-call', id: 'call_bg_start', name: 'shell', input: { command, yieldTimeMs: 0 } },
+        {
+          type: 'tool-call',
+          id: 'call_bg_wait_1',
+          name: 'shellOutput',
+          text: 'Checking background command (attempt 1)...\n',
+          input: resolveShellId,
+        },
+        {
+          type: 'tool-call',
+          id: 'call_bg_wait_2',
+          name: 'shellOutput',
+          text: 'Checking background command (attempt 2)...\n',
+          input: resolveShellId,
+        },
+        { type: 'completion', text: 'BG_LONG_WAIT_DONE' },
+      ],
+      async ({ harness }) => {
+        await submitInput(harness, 'fill screen')
+        await harness.waitForText('prefill line 29', 10_000)
+        await harness.settle()
+
+        await submitInput(harness, 'run long background shell')
+        await harness.waitForText('Would you like to run the following command?', 10_000)
+        harness.write('y')
+
+        await harness.waitForScreen(
+          (screen) => screen.includes('Waiting for background terminal'),
+          'live background wait indicator',
+          10_000,
+        )
+        expect(occurrences(harness.buffer().join('\n'), 'Waiting for background terminal')).toBe(1)
+
+        // Narrowing mid-wait with a wide CJK command preview must measure visual
+        // column width (not cell-array index) when erasing the reflowed frame.
+        harness.resize(64, 24)
+        await harness.settle()
+        expect(occurrences(harness.buffer().join('\n'), 'Waiting for background terminal')).toBeLessThanOrEqual(1)
+
+        await harness.waitForText('BG_LONG_WAIT_DONE', 20_000)
+        await harness.settle()
+
+        expect(occurrences(harness.buffer().join('\n'), 'Waiting for background terminal')).toBe(0)
+        expect(countSeparatorRows(harness.screen())).toBe(2)
+      },
+      { columns: 100, rows: 24 },
+    )
+  }, 30_000)
+
+  it('never leaks Waiting for background terminal into scrollback on narrow terminals', async () => {
+    const prefill = Array.from({ length: 30 }, (_, i) => `narrow prefill ${i}`).join('\n')
+    const command = 'node -e "setTimeout(()=>process.exit(0),6500)"'
+    let shellId = ''
+    const resolveShellId = (request: CapturedProviderRequest) => {
+      if (!shellId) shellId = extractShellId(request)
+      return { shellId }
+    }
+
+    await withTui(
+      'background-wait-narrow-no-leak',
+      [
+        { type: 'completion', text: prefill },
+        { type: 'tool-call', id: 'call_narrow_start', name: 'shell', input: { command, yieldTimeMs: 0 } },
+        {
+          type: 'tool-call',
+          id: 'call_narrow_wait_1',
+          name: 'shellOutput',
+          text: 'Checking narrow background command (attempt 1)...\n',
+          input: resolveShellId,
+        },
+        {
+          type: 'tool-call',
+          id: 'call_narrow_wait_2',
+          name: 'shellOutput',
+          text: 'Checking narrow background command (attempt 2)...\n',
+          input: resolveShellId,
+        },
+        { type: 'completion', text: 'BG_NARROW_WAIT_DONE' },
+      ],
+      async ({ harness }) => {
+        await submitInput(harness, 'fill narrow')
+        await harness.waitForText('narrow prefill 29', 10_000)
+        await harness.settle()
+
+        await submitInput(harness, 'run narrow bg')
+        await harness.waitForText('Would you like to run the following command?', 10_000)
+        harness.write('y')
+
+        await harness.waitForScreen(
+          (screen) => screen.includes('Waiting for background terminal'),
+          'live narrow background wait indicator',
+          10_000,
+        )
+        expect(occurrences(harness.buffer().join('\n'), 'Waiting for background terminal')).toBe(1)
+
+        await harness.waitForText('BG_NARROW_WAIT_DONE', 20_000)
+        await harness.settle()
+
+        expect(occurrences(harness.buffer().join('\n'), 'Waiting for background terminal')).toBe(0)
+        expect(countSeparatorRows(harness.screen())).toBe(2)
+      },
+      { columns: 55, rows: 24 },
+    )
+  }, 30_000)
 })

@@ -8,7 +8,7 @@ import path from 'node:path'
 import { CLI_BIN, isolatedCliEnv, waitFor } from '../fixtures/cli-test-helpers.js'
 import type { TestWorkspace } from '../fixtures/cli-test-helpers.js'
 import type { FakeProvider } from '../fixtures/fake-provider-server.js'
-import { lastPromptLine, promptContent, screenText, terminalScreen } from './screen.js'
+import { lastPromptLine, promptContent, screenText, terminalBuffer, terminalScreen } from './screen.js'
 
 const EXIT_MARKER = '__X_CODE_CLI_EXIT__:'
 const require = createRequire(import.meta.url)
@@ -45,6 +45,7 @@ export interface TuiHarness {
   waitForScreen(predicate: (screen: string) => boolean, description: string, timeoutMs?: number): Promise<void>
   settle(): Promise<void>
   screen(): string[]
+  buffer(): string[]
   text(): string
   raw(): string
   waitForCliExit(timeoutMs?: number): Promise<CliExit>
@@ -273,6 +274,7 @@ export async function createTuiHarness(options: {
     },
     settle: () => waitForTerminalQuiet(),
     screen: () => terminalScreen(terminal),
+    buffer: () => terminalBuffer(terminal),
     text: () => screenText(terminal),
     raw: () => raw,
     waitForCliExit: async (timeoutMs = 10_000) => {

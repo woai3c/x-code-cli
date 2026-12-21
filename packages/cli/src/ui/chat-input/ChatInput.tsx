@@ -474,10 +474,11 @@ export function ChatInput({
       // remnants on screen better than nothing.
       if (prevFrameRef.current.length > 0) {
         prevFrameRowLensRef.current = prevFrameRef.current.map((row) => {
+          let col = 0
           let len = 0
-          for (let i = 0; i < row.length; i++) {
-            const cell = row[i]
-            if (cell && cell.char.trim() !== '') len = i + Math.max(1, cell.width)
+          for (const cell of row) {
+            col += cell.width
+            if (cell.char.trim() !== '') len = col
           }
           return len
         })
@@ -1503,6 +1504,9 @@ export function ChatInput({
 
     // ── Build 2D cell frame ──
     const frame: Cell[][] = []
+    // Every row in the cell grid must stay strictly narrower than `termWidth`
+    // so the terminal never auto-wraps or enters delayed-wrap state.
+    const maxFrameRowWidth = Math.max(1, termWidth - 1)
 
     // Frame-relative row of the input box's first display line, captured
     // while pushing input rows below. Fallback park target for the hidden
@@ -1541,13 +1545,24 @@ export function ChatInput({
       const glyph = SPINNER_FRAMES[spinnerFrame]
       const elapsedMs = Math.max(0, Date.now() - shellWaitStreak.startedAt)
       const meta = elapsedMs >= 1_000 ? ` (${formatElapsed(elapsedMs)} · esc to interrupt)` : ' (esc to interrupt)'
-      frame.push([...textToCells(` ${glyph} Waiting for background terminal`, S_SPINNER), ...textToCells(meta, S_DIM)])
+      frame.push(
+        truncateCellRow(
+          [...textToCells(` ${glyph} Waiting for background terminal`, S_SPINNER), ...textToCells(meta, S_DIM)],
+          maxFrameRowWidth,
+        ),
+      )
       if (shellWaitStreak.command) {
-        frame.push([
-          ...textToCells('   ', S_NONE),
-          ...textToCells(GLYPH_RESULT_BRACKET, S_GRAY_90),
-          ...textToCells(` ${shellWaitStreak.command}`, S_DIM),
-        ])
+        const commandPreview = authorityVisibleText(shellWaitStreak.command)
+        frame.push(
+          truncateCellRow(
+            [
+              ...textToCells('   ', S_NONE),
+              ...textToCells(GLYPH_RESULT_BRACKET, S_GRAY_90),
+              ...textToCells(` ${commandPreview}`, S_DIM),
+            ],
+            maxFrameRowWidth,
+          ),
+        )
       }
     }
 
@@ -1921,7 +1936,9 @@ export function ChatInput({
               return sum + 1 + histLen + (idx > 0 ? 1 : 0)
             }, 1)
           : 0
-      const fixedChrome = selectBlanks + hintRows + separatorsAndInput + footerRow + spinnerRows + activeToolRows
+      const bgTerminalRows = backgroundTerminalCount > 0 ? 1 : 0
+      const fixedChrome =
+        selectBlanks + hintRows + separatorsAndInput + footerRow + spinnerRows + activeToolRows + bgTerminalRows
       const chromeRows = questionRows + fixedChrome
       const maxVisibleOptions = Math.max(3, Math.floor((termRows - chromeRows) / rowsPerOption))
       const totalOpts = opts.length
@@ -2089,7 +2106,7 @@ export function ChatInput({
     if (backgroundTerminalCount > 0) {
       const label = `${backgroundTerminalCount} background terminal${backgroundTerminalCount === 1 ? '' : 's'} running · /ps to view · /stop to close`
       const style = backgroundTerminalWarningCount > 0 ? S_WARNING_BOLD : S_DIM
-      frame.push([...textToCells(' ', S_NONE), ...textToCells(label, style)])
+      frame.push(truncateCellRow([...textToCells(' ', S_NONE), ...textToCells(label, style)], maxFrameRowWidth))
     }
 
     // Reserved padding left over from a permission dialog that just closed.
@@ -2393,6 +2410,14 @@ export function ChatInput({
       }
     }
 
+    // Enforce the single-row width invariant across the entire cell grid:
+    // any physical wrap inside a live frame row overflows `termRows` during
+    // commits/redraws and scrolls top frame rows (such as the spinner) above
+    // `frameTop` into permanent scrollback.
+    for (let r = 0; r < frame.length; r++) {
+      frame[r] = truncateCellRow(frame[r]!, maxFrameRowWidth)
+    }
+
     // ── Hardware-cursor park target ────────────────────────────────────
     //
     // The terminal's hardware cursor is hidden app-wide, but macOS
@@ -2667,6 +2692,7 @@ export function ChatInput({
     let healTopFrameRows = 0
     let handledCommitWithFrame = false
     let forceFullRedraw = false
+    let skipFrameDiff = false
     if (didCommitMessages && scrollRows > 0 && nextH > 0 && nextH < termRows) {
       // Available rows we already "own" above the current frame: the old
       // frame itself (about to be overwritten) plus any blank rows left
@@ -2880,12 +2906,16 @@ export function ChatInput({
             pendingFreeBlanks = belowFrame
           }
         }
-        preBuf += `\x1b[${frameTop};1H`
+        // Position every frame row explicitly instead of chaining `\r\n`:
+        // if a terminal emulator disagrees with our width table on a glyph,
+        // per-row CUP keeps the row from cascading downward past `termRows`
+        // and scrolling top frame rows into permanent scrollback.
+        // Do not mutate `prevFrameRef.current` here because a throttled
+        // commit may be superseded before `doFlush()` writes to stdout.
         for (let i = 0; i < nextH; i++) {
-          preBuf += renderRowToAnsi(frame[i]) + '\x1b[K'
-          if (i < nextH - 1) preBuf += '\r\n'
+          preBuf += `\x1b[${frameTop + i};1H${renderRowToAnsi(frame[i])}\x1b[K`
         }
-        prevFrameRef.current = frame
+        skipFrameDiff = true
       } else {
         // MINIMAL-WRITE PATH (the dominant case during streaming).
         // Clear ONLY the rows in [startRow, frameTop), write scrollback
@@ -3155,121 +3185,123 @@ export function ChatInput({
       forceFullRedraw = true
     }
 
-    const prevFrame = forceFullRedraw ? [] : prevFrameRef.current
-    const prevH = prevFrame.length
-    const maxH = Math.max(prevH, nextH)
+    if (!skipFrameDiff) {
+      const prevFrame = forceFullRedraw ? [] : prevFrameRef.current
+      const prevH = prevFrame.length
+      const maxH = Math.max(prevH, nextH)
 
-    // PER-ROW ABSOLUTE POSITIONING (Claude-Code style).
-    //
-    // Earlier code did `jump-to-frame-top, then walk-down each row with
-    // \x1b[1B\r`. On a steady spinner tick only ONE cell in ONE row
-    // actually differs, but the relative-walk approach emitted
-    // `\x1b[1B\r` after every row regardless — moving the cursor through
-    // every unchanged row of the frame on the way down, plus an initial
-    // jump to frame-top, plus a final park to the cursor anchor. That's
-    // 5+ cursor positions per tick and on terminals whose DEC 2026 sync
-    // doesn't fully atomize cursor positions (Windows Terminal, VSCode
-    // xterm.js, ConHost) every intermediate stop is processed by the
-    // terminal's renderer — visible as a flicker even with the cursor
-    // hidden, because each cursor-position command kicks the cell-render
-    // pipeline.
-    //
-    // Per-row absolute (`\x1b[absRow;colH` only on rows we actually
-    // write) means a stable spinner tick visits 2 cursor positions:
-    // the spinner cell, and the final cursor-anchor park. Unchanged
-    // rows are SKIPPED — no jump to them, no `\x1b[K`, no advance.
-    for (let row = 0; row < maxH; row++) {
-      // Rows flagged by the spill-heal get an empty prevRow so they take
-      // the fresh-redraw branch (col-0 rewrite + \x1b[K) regardless of
-      // whether their cells differ from prevFrameRef.
-      const prevRow = row < healTopFrameRows ? [] : row < prevH ? prevFrame[row] : []
-      const nextRow = row < nextH ? frame[row] : []
-      const absRow = frameTop + row
+      // PER-ROW ABSOLUTE POSITIONING (Claude-Code style).
+      //
+      // Earlier code did `jump-to-frame-top, then walk-down each row with
+      // \x1b[1B\r`. On a steady spinner tick only ONE cell in ONE row
+      // actually differs, but the relative-walk approach emitted
+      // `\x1b[1B\r` after every row regardless — moving the cursor through
+      // every unchanged row of the frame on the way down, plus an initial
+      // jump to frame-top, plus a final park to the cursor anchor. That's
+      // 5+ cursor positions per tick and on terminals whose DEC 2026 sync
+      // doesn't fully atomize cursor positions (Windows Terminal, VSCode
+      // xterm.js, ConHost) every intermediate stop is processed by the
+      // terminal's renderer — visible as a flicker even with the cursor
+      // hidden, because each cursor-position command kicks the cell-render
+      // pipeline.
+      //
+      // Per-row absolute (`\x1b[absRow;colH` only on rows we actually
+      // write) means a stable spinner tick visits 2 cursor positions:
+      // the spinner cell, and the final cursor-anchor park. Unchanged
+      // rows are SKIPPED — no jump to them, no `\x1b[K`, no advance.
+      for (let row = 0; row < maxH; row++) {
+        // Rows flagged by the spill-heal get an empty prevRow so they take
+        // the fresh-redraw branch (col-0 rewrite + \x1b[K) regardless of
+        // whether their cells differ from prevFrameRef.
+        const prevRow = row < healTopFrameRows ? [] : row < prevH ? prevFrame[row] : []
+        const nextRow = row < nextH ? frame[row] : []
+        const absRow = frameTop + row
 
-      if (row < nextH) {
-        // First cell that differs from prevRow
-        let diffIdx = 0
-        const minCells = Math.min(prevRow.length, nextRow.length)
-        while (diffIdx < minCells && cellsEqual(prevRow[diffIdx], nextRow[diffIdx])) {
-          diffIdx++
-        }
-        // Last cell that differs (scanning from the end). On a fresh
-        // redraw (prevRow empty) we keep emitting through end-of-row;
-        // otherwise we cap at the last actual change so that, e.g., a
-        // spinner tick rewrites just the glyph cell instead of the
-        // entire " glyph  Working… (5s · ↑ 2k tokens)" suffix every
-        // 80ms. Less to write = fewer visible cells re-painting per
-        // tick = no perceptible flash on terminals where DEC 2026
-        // sync-update isn't perfectly atomic.
-        let endIdx = nextRow.length
-        if (prevRow.length > 0 && nextRow.length === prevRow.length) {
-          let last = nextRow.length - 1
-          while (last >= diffIdx && cellsEqual(prevRow[last], nextRow[last])) {
-            last--
+        if (row < nextH) {
+          // First cell that differs from prevRow
+          let diffIdx = 0
+          const minCells = Math.min(prevRow.length, nextRow.length)
+          while (diffIdx < minCells && cellsEqual(prevRow[diffIdx], nextRow[diffIdx])) {
+            diffIdx++
           }
-          endIdx = last + 1 // exclusive bound
-        }
+          // Last cell that differs (scanning from the end). On a fresh
+          // redraw (prevRow empty) we keep emitting through end-of-row;
+          // otherwise we cap at the last actual change so that, e.g., a
+          // spinner tick rewrites just the glyph cell instead of the
+          // entire " glyph  Working… (5s · ↑ 2k tokens)" suffix every
+          // 80ms. Less to write = fewer visible cells re-painting per
+          // tick = no perceptible flash on terminals where DEC 2026
+          // sync-update isn't perfectly atomic.
+          let endIdx = nextRow.length
+          if (prevRow.length > 0 && nextRow.length === prevRow.length) {
+            let last = nextRow.length - 1
+            while (last >= diffIdx && cellsEqual(prevRow[last], nextRow[last])) {
+              last--
+            }
+            endIdx = last + 1 // exclusive bound
+          }
 
-        // Force-clear branch: prevRow is empty AND nextRow is empty.
-        // Normally an "empty stays empty" row is a no-op, but when the
-        // upstream grow/shrink path resets prevFrameRef to [] to force a
-        // full repaint, an empty row at this position can shadow stale
-        // characters left on screen by the previous (taller) frame —
-        // most visibly the input box's `─` top separator peeking through
-        // a newly inserted blank between two parallel tool blocks. The
-        // explicit \x1b[K wipes whatever the terminal still has at this
-        // row before the redraw moves on.
-        if (prevRow.length === 0 && nextRow.length === 0) {
+          // Force-clear branch: prevRow is empty AND nextRow is empty.
+          // Normally an "empty stays empty" row is a no-op, but when the
+          // upstream grow/shrink path resets prevFrameRef to [] to force a
+          // full repaint, an empty row at this position can shadow stale
+          // characters left on screen by the previous (taller) frame —
+          // most visibly the input box's `─` top separator peeking through
+          // a newly inserted blank between two parallel tool blocks. The
+          // explicit \x1b[K wipes whatever the terminal still has at this
+          // row before the redraw moves on.
+          if (prevRow.length === 0 && nextRow.length === 0) {
+            buf += `\x1b[${absRow};1H\x1b[K`
+          } else if (diffIdx < nextRow.length || nextRow.length < prevRow.length) {
+            // Absolute-position to (absRow, diffIdx's visual column).
+            let col = 0
+            for (let c = 0; c < diffIdx; c++) col += nextRow[c].width
+            buf += `\x1b[${absRow};${col + 1}H`
+
+            // Emit changed cells. Initialize lastStyle to S_NONE (= explicit
+            // reset code) so the first cell's char doesn't inherit any SGR
+            // state left over from the previous render — without this, the
+            // diff loop's `if (cell.style !== lastStyle) buf += cell.style`
+            // branch could emit '' (no-op) for an S_NONE cell whose char
+            // then renders in whatever color was active before.
+            let lastStyle = S_NONE
+            buf += S_NONE
+            for (let c = diffIdx; c < endIdx; c++) {
+              const cell = nextRow[c]
+              if (cell.style !== lastStyle) {
+                buf += cell.style
+                lastStyle = cell.style
+              }
+              buf += cell.char
+            }
+            buf += S_RESET
+            if (prevRow.length === 0) {
+              // Fresh redraw (post-eraseRegion or first paint). The row may
+              // carry stale chars from scrollback writes that preceded this
+              // frame (e.g. a CJK line whose width miscalculation bumped
+              // residuals onto the spinner/input row). Erase to EOL so we
+              // start from a clean line. We deliberately DON'T do this on
+              // diff updates: the 80 ms spinner tick would then emit an
+              // \x1b[K every frame, which visibly flickers on terminals
+              // without full DEC 2026 sync-update support.
+              buf += '\x1b[K'
+            } else {
+              // Diff update — pad with spaces when the old row was wider.
+              // Invisible on terminals (no SGR change), so no flicker.
+              let oldTailW = 0
+              for (let c = diffIdx; c < prevRow.length; c++) oldTailW += prevRow[c].width
+              let newTailW = 0
+              for (let c = diffIdx; c < nextRow.length; c++) newTailW += nextRow[c].width
+              if (oldTailW > newTailW) {
+                buf += ' '.repeat(oldTailW - newTailW)
+              }
+            }
+          }
+          // else: row identical — skip without moving the cursor.
+        } else {
+          // Extra old row — absolute-position and blank it out.
           buf += `\x1b[${absRow};1H\x1b[K`
-        } else if (diffIdx < nextRow.length || nextRow.length < prevRow.length) {
-          // Absolute-position to (absRow, diffIdx's visual column).
-          let col = 0
-          for (let c = 0; c < diffIdx; c++) col += nextRow[c].width
-          buf += `\x1b[${absRow};${col + 1}H`
-
-          // Emit changed cells. Initialize lastStyle to S_NONE (= explicit
-          // reset code) so the first cell's char doesn't inherit any SGR
-          // state left over from the previous render — without this, the
-          // diff loop's `if (cell.style !== lastStyle) buf += cell.style`
-          // branch could emit '' (no-op) for an S_NONE cell whose char
-          // then renders in whatever color was active before.
-          let lastStyle = S_NONE
-          buf += S_NONE
-          for (let c = diffIdx; c < endIdx; c++) {
-            const cell = nextRow[c]
-            if (cell.style !== lastStyle) {
-              buf += cell.style
-              lastStyle = cell.style
-            }
-            buf += cell.char
-          }
-          buf += S_RESET
-          if (prevRow.length === 0) {
-            // Fresh redraw (post-eraseRegion or first paint). The row may
-            // carry stale chars from scrollback writes that preceded this
-            // frame (e.g. a CJK line whose width miscalculation bumped
-            // residuals onto the spinner/input row). Erase to EOL so we
-            // start from a clean line. We deliberately DON'T do this on
-            // diff updates: the 80 ms spinner tick would then emit an
-            // \x1b[K every frame, which visibly flickers on terminals
-            // without full DEC 2026 sync-update support.
-            buf += '\x1b[K'
-          } else {
-            // Diff update — pad with spaces when the old row was wider.
-            // Invisible on terminals (no SGR change), so no flicker.
-            let oldTailW = 0
-            for (let c = diffIdx; c < prevRow.length; c++) oldTailW += prevRow[c].width
-            let newTailW = 0
-            for (let c = diffIdx; c < nextRow.length; c++) newTailW += nextRow[c].width
-            if (oldTailW > newTailW) {
-              buf += ' '.repeat(oldTailW - newTailW)
-            }
-          }
         }
-        // else: row identical — skip without moving the cursor.
-      } else {
-        // Extra old row — absolute-position and blank it out.
-        buf += `\x1b[${absRow};1H\x1b[K`
       }
     }
 

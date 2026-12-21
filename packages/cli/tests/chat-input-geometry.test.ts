@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
+import { textToCells } from '../src/ui/chat-input/cells.js'
 import { computePostContentScrollRows, moveCursorVisual } from '../src/ui/chat-input/geometry.js'
+import { truncateCellRow } from '../src/ui/chat-input/text-helpers.js'
 
 describe('ChatInput large commit geometry', () => {
   it('reserves the frame rows after content taller than the viewport', () => {
@@ -74,5 +76,20 @@ describe('moveCursorVisual (soft-wrap aware up/down)', () => {
     expect(moveCursorVisual(cjk, 3, 1, 10)).toBe(8)
     // Top edge still falls through.
     expect(moveCursorVisual(cjk, 2, -1, 10)).toBeNull()
+  })
+})
+
+describe('truncateCellRow', () => {
+  it('bounds overflowing ASCII and CJK rows strictly within maxWidth with an ellipsis', () => {
+    const ascii = truncateCellRow(textToCells('abcdefghij', ''), 6)
+    expect(ascii.map((cell) => cell.char).join('')).toBe('abcde…')
+    expect(ascii.reduce((sum, cell) => sum + cell.width, 0)).toBeLessThanOrEqual(6)
+
+    const cjk = truncateCellRow(textToCells('你好世界测试', ''), 7)
+    expect(cjk.map((cell) => cell.char).join('')).toBe('你好世…')
+    expect(cjk.reduce((sum, cell) => sum + cell.width, 0)).toBeLessThanOrEqual(7)
+
+    const exact = truncateCellRow(textToCells('abcdef', ''), 6)
+    expect(exact.map((cell) => cell.char).join('')).toBe('abcdef')
   })
 })
