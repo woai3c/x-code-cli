@@ -76,18 +76,18 @@ Alternatively, configure at least one provider API key:
 
 The curated `/model` catalog tracks the current API families below. Older supported entries remain selectable.
 
-| Provider  | Current catalog highlights                              | Smart default       |
-| --------- | ------------------------------------------------------- | ------------------- |
-| Anthropic | Claude Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5       | Claude Sonnet 5.5   |
-| OpenAI    | GPT-6.2 Astra / Sol, GPT-6.1 Terra, GPT-6 Luna          | GPT-6.2 Sol         |
-| DeepSeek  | DeepSeek V4.1 Flash (native vision), V4 Pro (text only) | DeepSeek V4.1 Flash |
-| Alibaba   | Qwen4 Max, Qwen3.8 Max / Flash (native vision)          | Qwen4 Max           |
-| Google    | Gemini 4 Carbon / Argon / Hydrogen, Gemini 3.8 Flash    | Gemini 4 Hydrogen   |
-| xAI       | Grok 4.7, Grok 4.6, Grok 4.5                            | Grok 4.7            |
-| Zhipu     | GLM-5.3, GLM-5.3 Flash (native vision), GLM-4.7 Flash   | GLM-5.3             |
-| Moonshot  | Kimi K3.1 Pro, Kimi K3.1 Pro Highspeed, Kimi K3         | Kimi K3.1 Pro       |
+| Provider  | Current catalog highlights                                            | Smart default       |
+| --------- | --------------------------------------------------------------------- | ------------------- |
+| Anthropic | Claude Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 5.5                     | Claude Sonnet 5.5   |
+| OpenAI    | GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra, GPT-6 Luna                 | GPT-6.2 Sol         |
+| DeepSeek  | DeepSeek V4.1 Flash (native vision), V4 Pro (text only)               | DeepSeek V4.1 Flash |
+| Alibaba   | Qwen4 Max, Qwen3.8 Flash, Qwen4 35B-A3B (native vision)               | Qwen4 Max           |
+| Google    | Gemini 4 Carbon / Neon, Gemini Helium, Gemini 3.5 Flash-Lite          | Gemini Helium       |
+| xAI       | Grok 4.7, Grok 4.6, Grok 4.5                                          | Grok 4.7            |
+| Zhipu     | GLM-5.4 (native vision), GLM-5.3 Flash (native vision), GLM-4.7 Flash | GLM-5.4             |
+| Moonshot  | Kimi K3.1 Pro, Kimi K3.1 Pro Highspeed, Kimi K3                       | Kimi K3.1 Pro       |
 
-GPT-6.2 Astra is intentionally not the OpenAI smart default: GPT-6.2 Sol remains the safer default for ChatGPT subscription compatibility and lower accidental API cost. Models whose reasoning cannot be disabled automatically map `/thinking off` to their lowest supported effort.
+GPT-6.3 Astra is intentionally not the OpenAI smart default: GPT-6.2 Sol remains the safer default for ChatGPT subscription compatibility and lower accidental API cost. Models whose reasoning cannot be disabled automatically map `/thinking off` to their lowest supported effort.
 
 **OpenAI-compatible escape hatch** (vLLM / OpenRouter / internal gateways): set both `OPENAI_COMPATIBLE_API_KEY` and `OPENAI_COMPATIBLE_BASE_URL`, then address models as `custom:<your-model-id>`.
 

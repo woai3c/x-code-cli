@@ -103,7 +103,7 @@ describe('OpenAI ChatGPT model catalog', () => {
     const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers)
     expect(headers.get('authorization')).toBe('Bearer oauth-access')
     expect(headers.get('chatgpt-account-id')).toBe('account-1')
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('client_version=0.144.0')
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('client_version=0.179.0')
     expect(String(fetchMock.mock.calls[0]?.[0])).not.toContain('client_version=test')
   })
 
@@ -174,7 +174,7 @@ describe('OpenAI ChatGPT model catalog', () => {
       target,
       JSON.stringify({
         accountKey: createHash('sha256').update('account-1').digest('hex'),
-        codexCompatibilityVersion: '0.5.2',
+        codexCompatibilityVersion: '0.144.0',
         fetchedAt: Date.now(),
         models: [
           {
@@ -343,6 +343,7 @@ describe('OpenAI ChatGPT model catalog', () => {
       .mockResolvedValueOnce(Response.json({ models: [{ slug: 'recovered-model', visibility: 'list' }] }))
 
     const fallback = await refreshOpenAIChatGPTModels('test', { fetch: fetchMock })
+    expect(fallback.some((model) => model.id === 'openai:gpt-6.3-astra')).toBe(true)
     expect(fallback.some((model) => model.id === 'openai:gpt-6.2-sol')).toBe(true)
     expect(getOpenAIChatGPTModelCatalogState()).toMatchObject({ source: 'fallback', error: 'offline' })
 
@@ -421,7 +422,7 @@ describe('OpenAI ChatGPT model catalog', () => {
       target,
       JSON.stringify({
         accountKey: createHash('sha256').update('account-1').digest('hex'),
-        codexCompatibilityVersion: '0.144.0',
+        codexCompatibilityVersion: '0.179.0',
         fetchedAt: Date.now(),
         models: [
           {

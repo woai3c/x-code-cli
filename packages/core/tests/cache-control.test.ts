@@ -194,28 +194,30 @@ describe('applyCacheControl', () => {
       expect(cacheKey('openai:gpt-5.6-sol', 'sys-a')).not.toBe(cacheKey('openai:gpt-5.6-terra', 'sys-a'))
     })
 
-    it('adds GPT-6 cache options and an explicit stable-system breakpoint', () => {
-      const out = applyCacheControl({
-        instructions: 'stable system prompt',
-        messages: baseMessages,
-        modelId: 'openai:gpt-6.2-sol',
-        sessionId: 'abc',
-      })
-      const options = out.providerOptions?.openai as {
-        promptCacheOptions?: { mode?: string; ttl?: string }
-        store?: boolean
-      }
+    it('adds GPT-6 cache options and an explicit stable-system breakpoint across GPT-6.x releases', () => {
+      for (const modelId of ['openai:gpt-6.3-astra', 'openai:gpt-6.2-sol']) {
+        const out = applyCacheControl({
+          instructions: 'stable system prompt',
+          messages: baseMessages,
+          modelId,
+          sessionId: 'abc',
+        })
+        const options = out.providerOptions?.openai as {
+          promptCacheOptions?: { mode?: string; ttl?: string }
+          store?: boolean
+        }
 
-      expect(options).toMatchObject({
-        promptCacheOptions: { mode: 'implicit', ttl: '30m' },
-        store: false,
-      })
-      expect(out.instructions).toMatchObject({
-        role: 'system',
-        content: 'stable system prompt',
-        providerOptions: { openai: { promptCacheBreakpoint: { mode: 'explicit' } } },
-      })
-      expect(out.messages).toBe(baseMessages)
+        expect(options, modelId).toMatchObject({
+          promptCacheOptions: { mode: 'implicit', ttl: '30m' },
+          store: false,
+        })
+        expect(out.instructions, modelId).toMatchObject({
+          role: 'system',
+          content: 'stable system prompt',
+          providerOptions: { openai: { promptCacheBreakpoint: { mode: 'explicit' } } },
+        })
+        expect(out.messages).toBe(baseMessages)
+      }
     })
 
     it('keeps the legacy automatic-cache shape for earlier OpenAI models', () => {

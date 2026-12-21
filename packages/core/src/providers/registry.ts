@@ -77,7 +77,7 @@ export function createModelRegistry() {
       fetch: createOpenAIAuthFetch(openAIAuth),
     })
   }
-  if (opts.google) providers.google = createGoogle({ fetch: permanentErrorFetch })
+  if (opts.google) providers.google = createGoogle({ fetch: googleReasoningFetch })
   if (opts.xai) providers.xai = createXai({ fetch: xaiPromptCacheFetch })
   if (opts.deepseek) providers.deepseek = createDeepSeek({ fetch: permanentErrorFetch })
   if (opts.alibaba) {
@@ -192,8 +192,16 @@ const moonshotConvertUsage = (usage: any) => {
   }
 }
 
+const GOOGLE_REASONING_HEADER = 'x-x-code-google-reasoning-effort'
 const ZHIPU_REASONING_HEADER = 'x-x-code-zhipu-reasoning-effort'
 const XAI_REASONING_HEADER = 'x-x-code-xai-reasoning-effort'
+
+export function withGoogleReasoningHeader(
+  headers: Record<string, string | undefined> | undefined,
+  effort: string | undefined,
+): Record<string, string> {
+  return withInternalReasoningHeader(headers, GOOGLE_REASONING_HEADER, effort)
+}
 
 export function withZhipuReasoningHeader(
   headers: Record<string, string | undefined> | undefined,
@@ -260,6 +268,50 @@ const xaiPromptCacheFetch: typeof fetch = async (input, init) => {
             : {}
         body.reasoning = { ...current, effort: reasoningEffort }
       }
+    }
+    return permanentErrorFetch(input, { ...sanitizedInit, body: JSON.stringify(body) })
+  } catch {
+    return permanentErrorFetch(input, sanitizedInit)
+  }
+}
+
+/** Inject Google thinkingLevel values beyond @ai-sdk/google's bundled enum
+ *  (notably `xhigh` on Gemini 4 Neon and Gemini Helium) into
+ *  generationConfig.thinkingConfig without triggering an SDK downgrade. */
+const googleReasoningFetch: typeof fetch = async (input, init) => {
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+  const effort = headers.get(GOOGLE_REASONING_HEADER) || undefined
+  headers.delete(GOOGLE_REASONING_HEADER)
+  const sanitizedInit = { ...init, headers }
+  if (!effort) return permanentErrorFetch(input, sanitizedInit)
+
+  const url = input instanceof URL ? input : new URL(typeof input === 'string' ? input : input.url)
+  if (!/:(?:stream)?generateContent$/i.test(url.pathname)) {
+    return permanentErrorFetch(input, sanitizedInit)
+  }
+
+  const rawBody = init?.body ?? (input instanceof Request ? await input.clone().text() : undefined)
+  if (typeof rawBody !== 'string') return permanentErrorFetch(input, sanitizedInit)
+
+  try {
+    const parsed = JSON.parse(rawBody) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return permanentErrorFetch(input, sanitizedInit)
+    }
+    const body = parsed as Record<string, unknown>
+    const generationConfig =
+      body.generationConfig && typeof body.generationConfig === 'object' && !Array.isArray(body.generationConfig)
+        ? (body.generationConfig as Record<string, unknown>)
+        : {}
+    const thinkingConfig =
+      generationConfig.thinkingConfig &&
+      typeof generationConfig.thinkingConfig === 'object' &&
+      !Array.isArray(generationConfig.thinkingConfig)
+        ? (generationConfig.thinkingConfig as Record<string, unknown>)
+        : {}
+    body.generationConfig = {
+      ...generationConfig,
+      thinkingConfig: { ...thinkingConfig, thinkingLevel: effort },
     }
     return permanentErrorFetch(input, { ...sanitizedInit, body: JSON.stringify(body) })
   } catch {

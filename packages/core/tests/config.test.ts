@@ -103,14 +103,17 @@ describe('resolveModelId', () => {
     expect(resolveModelId('sonnet')).toBe('anthropic:claude-sonnet-5-5')
     expect(resolveModelId('fable')).toBe('anthropic:claude-fable-5-2')
     expect(resolveModelId('opus')).toBe('anthropic:claude-opus-5-5')
-    expect(resolveModelId('astra')).toBe('openai:gpt-6.2-astra')
-    expect(resolveModelId('gpt6')).toBe('openai:gpt-6.2-astra')
+    expect(resolveModelId('astra')).toBe('openai:gpt-6.3-astra')
+    expect(resolveModelId('gpt6')).toBe('openai:gpt-6.3-astra')
     expect(resolveModelId('sol')).toBe('openai:gpt-6.2-sol')
     expect(resolveModelId('terra')).toBe('openai:gpt-6.1-terra')
-    expect(resolveModelId('gemini')).toBe('google:gemini-4-hydrogen')
+    expect(resolveModelId('gemini')).toBe('google:gemini-helium')
+    expect(resolveModelId('carbon')).toBe('google:gemini-4-carbon')
+    expect(resolveModelId('neon')).toBe('google:gemini-4-neon')
+    expect(resolveModelId('helium')).toBe('google:gemini-helium')
     expect(resolveModelId('qwen')).toBe('alibaba:qwen4-max')
     expect(resolveModelId('grok')).toBe('xai:grok-4.7')
-    expect(resolveModelId('glm')).toBe('zhipu:glm-5.3')
+    expect(resolveModelId('glm')).toBe('zhipu:glm-5.4')
     expect(resolveModelId('deepseek')).toBe('deepseek:deepseek-flash')
   })
 
@@ -141,10 +144,10 @@ describe('resolveModelId', () => {
 
   it('uses the updated provider smart defaults', () => {
     const cases: Array<[string, string]> = [
-      ['GOOGLE_GENERATIVE_AI_API_KEY', 'google:gemini-4-hydrogen'],
+      ['GOOGLE_GENERATIVE_AI_API_KEY', 'google:gemini-helium'],
       ['ALIBABA_API_KEY', 'alibaba:qwen4-max'],
       ['XAI_API_KEY', 'xai:grok-4.7'],
-      ['ZHIPU_API_KEY', 'zhipu:glm-5.3'],
+      ['ZHIPU_API_KEY', 'zhipu:glm-5.4'],
     ]
     for (const [envKey, expected] of cases) {
       process.env[envKey] = 'test-key'

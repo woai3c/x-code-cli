@@ -133,9 +133,9 @@ function alibabaSystemMessage(system: string): SystemModelMessage {
   }
 }
 
-/** GPT-5.6 and GPT-6 model variants share the prompt_cache_options contract. */
+/** GPT-5.6 and GPT-6.x model variants share the prompt_cache_options contract. */
 function supportsOpenAIExplicitPromptCaching(modelId: string): boolean {
-  return /^openai:gpt-(?:5\.6|6)(?:\.[12])?(?:$|-)/.test(modelId)
+  return /^openai:gpt-(?:5\.6|6)(?:\.\d+)?(?:$|-)/.test(modelId)
 }
 
 const CHATGPT_CACHE_COMPARISON_TTL_MS = 5 * 60 * 1000

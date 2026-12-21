@@ -20,9 +20,11 @@ describe('modelSupportsVision', () => {
   })
 
   it('keeps provider-level capabilitiesOf coarse while modelSupportsVision enforces text-only overrides', () => {
-    expect(capabilitiesOf('zhipu:glm-5.3').image).toBe(true)
+    expect(capabilitiesOf('zhipu:glm-5.4').image).toBe(true)
+    expect(modelSupportsVision('zhipu:glm-5.4')).toBe(true)
     expect(modelSupportsVision('zhipu:glm-5.3')).toBe(false)
     expect(modelSupportsVision('zhipu:glm-5.3-flash')).toBe(true)
+    expect(modelSupportsVision('zhipu:glm-4.7-flash')).toBe(false)
     expect(modelSupportsVision('deepseek:deepseek-v4-pro')).toBe(false)
   })
 
@@ -64,19 +66,19 @@ describe('provider image MIME and transport policy', () => {
   })
 
   it('enables native PDF, audio, and video passthrough only for Gemini with closed MIME policies', () => {
-    expect(capabilitiesOf('google:gemini-4-hydrogen')).toMatchObject({
+    expect(capabilitiesOf('google:gemini-helium')).toMatchObject({
       image: true,
       pdf: true,
       audio: true,
       video: true,
     })
-    expect(modelSupportsNativeMedia('google:gemini-4-hydrogen', 'pdf', 'application/pdf')).toBe(true)
+    expect(modelSupportsNativeMedia('google:gemini-helium', 'pdf', 'application/pdf')).toBe(true)
     expect(modelSupportsNativeMedia('gemini', 'audio', 'audio/x-wav')).toBe(true)
-    expect(modelSupportsNativeMedia('google:gemini-4-carbon', 'audio', 'audio/ogg; codecs=opus')).toBe(true)
-    expect(modelSupportsNativeMedia('google:gemini-4-hydrogen', 'video', 'video/mp4')).toBe(true)
-    expect(modelSupportsNativeMedia('google:gemini-4-hydrogen', 'video', 'video/vnd.avi')).toBe(true)
-    expect(modelSupportsNativeMedia('google:gemini-4-hydrogen', 'video', 'video/matroska')).toBe(false)
-    expect(modelSupportsNativeToolMedia('google:gemini-4-hydrogen', 'video', 'video/mp4')).toBe(true)
+    expect(modelSupportsNativeMedia('google:gemini-4-neon', 'audio', 'audio/ogg; codecs=opus')).toBe(true)
+    expect(modelSupportsNativeMedia('google:gemini-helium', 'video', 'video/mp4')).toBe(true)
+    expect(modelSupportsNativeMedia('google:gemini-helium', 'video', 'video/vnd.avi')).toBe(true)
+    expect(modelSupportsNativeMedia('google:gemini-helium', 'video', 'video/matroska')).toBe(false)
+    expect(modelSupportsNativeToolMedia('google:gemini-helium', 'video', 'video/mp4')).toBe(true)
 
     for (const id of [
       undefined,

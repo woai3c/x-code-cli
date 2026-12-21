@@ -15,10 +15,10 @@ const SHARED_MODEL_REFRESH_TIMEOUT_MS = 8 * 1000
 
 // The ChatGPT models endpoint interprets `client_version` as an official
 // Codex protocol compatibility version, not this product's package version.
-// The current model generation requires at least 0.144.0; sending x-code's
-// independent 0.x version makes the endpoint legitimately return an empty
-// picker catalog.
-const OPENAI_CODEX_COMPATIBILITY_VERSION = '0.144.0'
+// The current GPT-6.3 generation requires at least 0.179.0; sending x-code's
+// independent 0.x version (or an older compatibility floor) hides newer models
+// or makes the endpoint legitimately return an empty picker catalog.
+const OPENAI_CODEX_COMPATIBILITY_VERSION = '0.179.0'
 
 export interface OpenAIChatGPTRuntimeModel extends ProviderModel {
   /** Raw `context_window` advertised by the ChatGPT Codex model catalog. */
@@ -55,8 +55,8 @@ interface AuthSnapshot {
 
 const FALLBACK_MODELS: OpenAIChatGPTRuntimeModel[] = [
   {
-    id: 'openai:gpt-6.2-astra',
-    label: 'GPT-6.2 Astra',
+    id: 'openai:gpt-6.3-astra',
+    label: 'GPT-6.3 Astra',
     description: 'ChatGPT subscription — frontier agentic coding model',
     vision: true,
     contextWindow: 272000,

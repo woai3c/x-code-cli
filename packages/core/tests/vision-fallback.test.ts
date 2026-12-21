@@ -62,7 +62,7 @@ describe('pickVisionProvider', () => {
     process.env.GOOGLE_GENERATIVE_AI_API_KEY = 'test'
     const sub = pickVisionProvider()
     expect(sub?.provider).toBe('google')
-    expect(sub?.modelId).toBe('google:gemini-4-hydrogen')
+    expect(sub?.modelId).toBe('google:gemini-3.5-flash-lite')
   })
 
   it('picks GLM-5.3 Flash when only Zhipu key is configured', () => {

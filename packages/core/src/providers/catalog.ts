@@ -57,9 +57,9 @@ export interface ProviderInfo {
    *  still type any full id into `/model <provider>:<model>` for variants
    *  not listed here. Each provider lists a light/medium/high ladder drawn
    *  from its current generation. Vision flags reflect model FAMILY:
-   *  Claude 5.5 / GPT-6 / Gemini 4 and Gemini 3.8 Flash / Grok 4.x / Kimi K3 /
-   *  Qwen4 and Qwen3.8 / GLM-5.3 Flash are multimodal; DeepSeek V4 Pro,
-   *  GLM-5.3 and GLM-4.7-Flash are text-only. */
+   *  Claude 5.5 / GPT-6 / Gemini 4, Helium, and 3.5 Flash-Lite / Grok 4.x /
+   *  Kimi K3 / Qwen4 and Qwen3.8 / GLM-5.4 and GLM-5.3 Flash are multimodal;
+   *  DeepSeek V4 Pro and GLM-4.7-Flash are text-only. */
   models: readonly ProviderModel[]
   /** Providers that serve multiple endpoints for the same API (regional
    *  platforms, plan-specific gateways, etc.). When a user picks a model
@@ -147,8 +147,8 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     keyUrl: 'https://platform.openai.com/api-keys',
     models: [
       {
-        id: 'openai:gpt-6.2-astra',
-        label: 'GPT-6.2 Astra',
+        id: 'openai:gpt-6.3-astra',
+        label: 'GPT-6.3 Astra',
         description: 'Newest flagship, 1.05M context and 128K output, $8/$40',
         vision: true,
       },
@@ -173,7 +173,7 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     ],
     reasoningTiers: [
       {
-        modelPattern: /gpt-6\.2-astra$/,
+        modelPattern: /gpt-6\.[23]-astra$/,
         offValue: 'low',
         options: [
           { label: 'Low', value: 'low', description: 'Minimum supported reasoning' },
@@ -236,13 +236,7 @@ export const PROVIDERS: readonly ProviderInfo[] = [
       {
         id: 'alibaba:qwen4-max',
         label: 'Qwen4 Max',
-        description: 'Newest flagship with native vision, 1M context',
-        vision: true,
-      },
-      {
-        id: 'alibaba:qwen3.8-max',
-        label: 'Qwen3.8 Max',
-        description: 'Previous flagship with native vision, 1M context',
+        description: 'Newest flagship with native vision, $1.50/$4.50, 1M context',
         vision: true,
       },
       {
@@ -251,41 +245,84 @@ export const PROVIDERS: readonly ProviderInfo[] = [
         description: 'Fast multimodal model with 1M context',
         vision: true,
       },
+      {
+        id: 'alibaba:qwen4-35b-a3b',
+        label: 'Qwen4 35B-A3B',
+        description: 'Newest open-weight Qwen4 MoE with native vision, $0.06/$0.36, 1M context',
+        vision: true,
+      },
     ],
   },
   {
     name: 'google',
     envKey: 'GOOGLE_GENERATIVE_AI_API_KEY',
-    defaultModel: 'google:gemini-4-hydrogen',
+    defaultModel: 'google:gemini-helium',
     keyUrl: 'https://aistudio.google.com/apikey',
     models: [
       {
         id: 'google:gemini-4-carbon',
         label: 'Gemini 4 Carbon',
-        description: 'Strongest reasoning for long-horizon agentic work, 1M context',
+        description: 'Strongest reasoning for long-horizon agentic work, $4/$20, 1M context',
         vision: true,
       },
       {
-        id: 'google:gemini-4-hydrogen',
-        label: 'Gemini 4 Hydrogen',
-        description: 'Fast, low-cost everyday agentic model, 1M context',
+        id: 'google:gemini-4-neon',
+        label: 'Gemini 4 Neon',
+        description: 'Newest frontier coding and agentic balance, $3/$15, 1M context',
         vision: true,
       },
       {
-        id: 'google:gemini-3.8-flash',
-        label: 'Gemini 3.8 Flash',
-        description: 'Flash-tier workhorse for long-horizon coding and agents, 1M context',
+        id: 'google:gemini-helium',
+        label: 'Gemini Helium',
+        description: 'Newest fast everyday and subagent model (succeeds Hydrogen), $1.50/$7.50, 1M context',
+        vision: true,
+      },
+      {
+        id: 'google:gemini-3.5-flash-lite',
+        label: 'Gemini 3.5 Flash-Lite',
+        description: 'Fastest, lowest-cost multimodal tier, $0.30/$2.50, 1M context',
         vision: true,
       },
     ],
     reasoningTiers: [
       {
-        modelPattern: /gemini-4-/,
+        modelPattern: /gemini-4-(?:carbon|argon)$/,
+        offValue: 'low',
+        options: [
+          { label: 'Low', value: 'low', description: 'Minimum supported reasoning' },
+          { label: 'Medium', value: 'medium', description: 'Balanced reasoning (default)' },
+          { label: 'High', value: 'high', description: 'Deeper reasoning, higher quality' },
+        ],
+      },
+      {
+        modelPattern: /gemini-4-(?:neon|hydrogen)$/,
         offValue: 'low',
         options: [
           { label: 'Low', value: 'low', description: 'Minimum supported reasoning' },
           { label: 'Medium', value: 'medium', description: 'Balanced reasoning' },
-          { label: 'High', value: 'high', description: 'Deeper reasoning, higher quality' },
+          { label: 'High', value: 'high', description: 'Deeper reasoning (default)' },
+          { label: 'XHigh', value: 'xhigh', description: 'Maximum reasoning depth' },
+        ],
+      },
+      {
+        modelPattern: /gemini-helium$/,
+        offValue: 'minimal',
+        options: [
+          { label: 'Minimal', value: 'minimal', description: 'Near-off reasoning, lowest latency' },
+          { label: 'Low', value: 'low', description: 'Light reasoning' },
+          { label: 'Medium', value: 'medium', description: 'Balanced reasoning' },
+          { label: 'High', value: 'high', description: 'Deeper reasoning (default)' },
+          { label: 'XHigh', value: 'xhigh', description: 'Maximum reasoning depth' },
+        ],
+      },
+      {
+        modelPattern: /gemini-3\.5-flash-lite$/,
+        offValue: 'minimal',
+        options: [
+          { label: 'Minimal', value: 'minimal', description: 'Near-off reasoning, fastest (default)' },
+          { label: 'Low', value: 'low', description: 'Light reasoning' },
+          { label: 'Medium', value: 'medium', description: 'Balanced reasoning' },
+          { label: 'High', value: 'high', description: 'Deeper reasoning for multi-step tools' },
         ],
       },
       {
@@ -359,14 +396,14 @@ export const PROVIDERS: readonly ProviderInfo[] = [
   {
     name: 'zhipu',
     envKey: 'ZHIPU_API_KEY',
-    defaultModel: 'zhipu:glm-5.3',
+    defaultModel: 'zhipu:glm-5.4',
     keyUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
     models: [
       {
-        id: 'zhipu:glm-5.3',
-        label: 'GLM-5.3',
-        description: 'Newest reasoning flagship for coding and agents, 1M context',
-        vision: false,
+        id: 'zhipu:glm-5.4',
+        label: 'GLM-5.4',
+        description: 'Newest Loop Transformer flagship with native vision, 1M context',
+        vision: true,
       },
       {
         id: 'zhipu:glm-5.3-flash',
@@ -383,7 +420,7 @@ export const PROVIDERS: readonly ProviderInfo[] = [
     ],
     reasoningTiers: [
       {
-        modelPattern: /glm-5\.3(?:-flash)?$/,
+        modelPattern: /glm-5\.[34](?:-flash)?$/,
         offValue: 'low',
         options: [
           { label: 'Low', value: 'low', description: 'Minimum supported reasoning' },
@@ -445,17 +482,20 @@ export const MODEL_ALIASES: Record<string, string> = {
   sonnet: 'anthropic:claude-sonnet-5-5',
   opus: 'anthropic:claude-opus-5-5',
   haiku: 'anthropic:claude-haiku-5-5',
-  gpt6: 'openai:gpt-6.2-astra',
-  astra: 'openai:gpt-6.2-astra',
+  gpt6: 'openai:gpt-6.3-astra',
+  astra: 'openai:gpt-6.3-astra',
   sol: 'openai:gpt-6.2-sol',
   terra: 'openai:gpt-6.1-terra',
   luna: 'openai:gpt-6-luna',
-  gemini: 'google:gemini-4-hydrogen',
+  gemini: 'google:gemini-helium',
+  carbon: 'google:gemini-4-carbon',
+  neon: 'google:gemini-4-neon',
+  helium: 'google:gemini-helium',
   deepseek: 'deepseek:deepseek-flash',
   'deepseek-pro': 'deepseek:deepseek-v4-pro',
   qwen: 'alibaba:qwen4-max',
   grok: 'xai:grok-4.7',
-  glm: 'zhipu:glm-5.3',
+  glm: 'zhipu:glm-5.4',
   kimi: 'moonshotai:kimi-k3.1-pro',
 }
 

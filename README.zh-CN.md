@@ -76,18 +76,18 @@ xc logout                   # 退出并删除本地 ChatGPT 凭据
 
 内置 `/model` 目录已跟进以下当前 API 型号；仍可用的旧型号继续保留。
 
-| 厂商      | 当前目录重点型号                                     | 智能默认值          |
-| --------- | ---------------------------------------------------- | ------------------- |
-| Anthropic | Claude Fable 5.2、Opus 5.5、Sonnet 5.5、Haiku 5.5    | Claude Sonnet 5.5   |
-| OpenAI    | GPT-6.2 Astra / Sol、GPT-6.1 Terra、GPT-6 Luna       | GPT-6.2 Sol         |
-| DeepSeek  | DeepSeek V4.1 Flash（原生视觉）、V4 Pro（仅文本）    | DeepSeek V4.1 Flash |
-| 阿里通义  | Qwen4 Max、Qwen3.8 Max / Flash（原生视觉）           | Qwen4 Max           |
-| Google    | Gemini 4 Carbon / Argon / Hydrogen、Gemini 3.8 Flash | Gemini 4 Hydrogen   |
-| xAI       | Grok 4.7、Grok 4.6、Grok 4.5                         | Grok 4.7            |
-| 智谱      | GLM-5.3、GLM-5.3 Flash（原生视觉）、GLM-4.7 Flash    | GLM-5.3             |
-| Moonshot  | Kimi K3.1 Pro、Kimi K3.1 Pro Highspeed、Kimi K3      | Kimi K3.1 Pro       |
+| 厂商      | 当前目录重点型号                                              | 智能默认值          |
+| --------- | ------------------------------------------------------------- | ------------------- |
+| Anthropic | Claude Fable 5.2、Opus 5.5、Sonnet 5.5、Haiku 5.5             | Claude Sonnet 5.5   |
+| OpenAI    | GPT-6.3 Astra、GPT-6.2 Sol、GPT-6.1 Terra、GPT-6 Luna         | GPT-6.2 Sol         |
+| DeepSeek  | DeepSeek V4.1 Flash（原生视觉）、V4 Pro（仅文本）             | DeepSeek V4.1 Flash |
+| 阿里通义  | Qwen4 Max、Qwen3.8 Flash、Qwen4 35B-A3B（原生视觉）           | Qwen4 Max           |
+| Google    | Gemini 4 Carbon / Neon、Gemini Helium、Gemini 3.5 Flash-Lite  | Gemini Helium       |
+| xAI       | Grok 4.7、Grok 4.6、Grok 4.5                                  | Grok 4.7            |
+| 智谱      | GLM-5.4（原生视觉）、GLM-5.3 Flash（原生视觉）、GLM-4.7 Flash | GLM-5.4             |
+| Moonshot  | Kimi K3.1 Pro、Kimi K3.1 Pro Highspeed、Kimi K3               | Kimi K3.1 Pro       |
 
-GPT-6.2 Astra 不会自动成为 OpenAI 智能默认值：保留 GPT-6.2 Sol 可以兼顾 ChatGPT 订阅兼容性，并降低误用高价 API 的风险。对于不能关闭推理的型号，`/thinking off` 会自动降到该型号支持的最低推理档位。
+GPT-6.3 Astra 不会自动成为 OpenAI 智能默认值：保留 GPT-6.2 Sol 可以兼顾 ChatGPT 订阅兼容性，并降低误用高价 API 的风险。对于不能关闭推理的型号，`/thinking off` 会自动降到该型号支持的最低推理档位。
 
 **OpenAI 兼容接入**（vLLM / OpenRouter / 代理网关等）：同时设置 `OPENAI_COMPATIBLE_API_KEY` 与 `OPENAI_COMPATIBLE_BASE_URL`，模型 ID 写成 `custom:<your-model-id>`。
 

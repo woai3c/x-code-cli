@@ -205,7 +205,7 @@ function requiresThinking(modelId: string): boolean {
     return /(?:^|:)(?:gpt-(?:5|6)(?:$|[-.])|o[134](?:$|[-.]))/.test(normalized)
   }
   if (provider === 'anthropic') return /claude-(?:fable-5|opus-(?:4-5|5)|sonnet-5|haiku-(?:4-5|5))/.test(normalized)
-  if (provider === 'zhipu') return /glm-5\.3(?:$|-)/.test(normalized)
+  if (provider === 'zhipu') return /glm-5\.[34](?:$|-)/.test(normalized)
   return provider === 'xai' && /grok-4\.(?:6|7|20)$/.test(normalized)
 }
 

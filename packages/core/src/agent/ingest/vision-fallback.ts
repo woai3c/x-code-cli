@@ -32,7 +32,7 @@ export interface VisionProvider {
   provider: string
   /** Full <provider>:<model> id passed to the AI SDK registry. */
   modelId: string
-  /** Short label for UI notices ("Gemini 4 Hydrogen"). */
+  /** Short label for UI notices ("Gemini 3.5 Flash-Lite"). */
   label: string
 }
 
@@ -45,7 +45,7 @@ export interface VisionUsageEvent {
  *  favor cheap / free-tier offerings — the goal is a quick caption, not
  *  deep analysis. */
 const VISION_MODELS: Record<string, { modelId: string; label: string }> = {
-  google: { modelId: 'google:gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
+  google: { modelId: 'google:gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite' },
   zhipu: { modelId: 'zhipu:glm-5.3-flash', label: 'GLM-5.3 Flash' },
   deepseek: { modelId: 'deepseek:deepseek-flash', label: 'DeepSeek V4.1 Flash' },
   alibaba: { modelId: 'alibaba:qwen3.8-flash', label: 'Qwen3.8 Flash' },
@@ -56,10 +56,11 @@ const VISION_MODELS: Record<string, { modelId: string; label: string }> = {
 }
 
 /** Order in which we try providers when picking a vision sub-agent.
- *  Cheap/fast tiers go first; heavier flagships last. Gemini 4 Hydrogen
- *  leads because it is the cheapest current Gemini tier, GLM-5.3 Flash
- *  follows as the cheapest multimodal model reachable from China without a
- *  proxy, and DeepSeek V4.1 Flash is the cheapest configured paid fallback. */
+ *  Cheap/fast tiers go first; heavier flagships last. Gemini 3.5 Flash-Lite
+ *  leads because it is the cheapest current Gemini tier and defaults to
+ *  minimal thinking, GLM-5.3 Flash follows as the cheapest multimodal model
+ *  reachable from China without a proxy, and DeepSeek V4.1 Flash is the
+ *  cheapest configured paid fallback. */
 const VISION_PRIORITY = ['google', 'zhipu', 'deepseek', 'alibaba', 'openai', 'anthropic', 'moonshotai', 'xai']
 
 /**

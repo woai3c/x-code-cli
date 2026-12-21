@@ -5,6 +5,8 @@
 // We use it as the primary mechanism for reasoning control.
 //
 // Exceptions that still need providerOptions / fetch shim injection:
+//   - google: `xhigh` thinkingLevel exceeds @ai-sdk/google's bundled enum and
+//     would be clamped to `high`, so it travels via the registry fetch shim.
 //   - deepseek: explicit tiers use native reasoningEffort so `max` does not
 //     round-trip through portable `xhigh` and emit a compatibility warning.
 //   - zhipu: goes through @ai-sdk/openai-compatible, SDK doesn't auto-translate
@@ -109,6 +111,10 @@ export function getReasoningLevel(modelId: string, enabled?: boolean, effort?: s
   }
 
   const effectiveEffort = getReasoningEffort(modelId, enabled, effort)
+  // @ai-sdk/google@4.0.29 clamps portable `xhigh` to `high` and rejects
+  // `xhigh` in providerOptions.google.thinkingConfig.thinkingLevel, so Google
+  // `xhigh` travels via the registry fetch shim instead.
+  if (provider === 'google' && effectiveEffort === 'xhigh') return undefined
   // DeepSeek exposes provider-native low/high/max values. Sending the
   // portable max equivalent (`xhigh`) makes the SDK map it back to `max`
   // and emit a compatibility warning, so explicit tiers travel only through

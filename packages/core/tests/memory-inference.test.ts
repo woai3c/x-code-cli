@@ -56,8 +56,8 @@ describe('memory inference policy', () => {
     expect(generate).toHaveBeenCalledWith({ maxOutputTokens: 1500, reasoning: 'low' })
   })
 
-  it('uses the minimum GLM-5.3 effort for memory inference', async () => {
-    for (const modelId of ['zhipu:glm-5.3', 'zhipu:glm-5.3-flash']) {
+  it('uses the minimum GLM-5.3/5.4 effort for memory inference', async () => {
+    for (const modelId of ['zhipu:glm-5.4', 'zhipu:glm-5.3', 'zhipu:glm-5.3-flash']) {
       const generate = vi.fn().mockResolvedValue({ output: {} })
 
       await runMemoryInference({
@@ -74,6 +74,26 @@ describe('memory inference policy', () => {
         },
       })
     }
+  })
+
+  it('uses minimal thinking for Gemini Helium and low thinking for Gemini 4 Neon', async () => {
+    const heliumGenerate = vi.fn().mockResolvedValue({ output: {} })
+    await runMemoryInference({
+      modelId: 'google:gemini-helium',
+      maxOutputTokens: 1500,
+      maxTotalOutputTokens: 8192,
+      generate: heliumGenerate,
+    })
+    expect(heliumGenerate).toHaveBeenCalledWith({ maxOutputTokens: 1500, reasoning: 'minimal' })
+
+    const neonGenerate = vi.fn().mockResolvedValue({ output: {} })
+    await runMemoryInference({
+      modelId: 'google:gemini-4-neon',
+      maxOutputTokens: 1500,
+      maxTotalOutputTokens: 8192,
+      generate: neonGenerate,
+    })
+    expect(neonGenerate).toHaveBeenCalledWith({ maxOutputTokens: 1500, reasoning: 'low' })
   })
 
   it('omits unsupported reasoning controls for fixed-reasoning Grok 4.20', async () => {

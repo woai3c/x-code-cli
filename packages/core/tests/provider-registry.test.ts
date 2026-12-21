@@ -25,6 +25,7 @@ import {
 import {
   createModelRegistry,
   kimiCodingModelId,
+  withGoogleReasoningHeader,
   withXaiReasoningHeader,
   withZhipuReasoningHeader,
 } from '../src/providers/registry.js'
@@ -52,6 +53,7 @@ describe('Kimi endpoint model ids', () => {
     delete process.env.X_CODE_HOME
     delete process.env.ALIBABA_API_KEY
     delete process.env.ANTHROPIC_API_KEY
+    delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
     delete process.env.MOONSHOT_API_KEY
     delete process.env.OPENAI_API_KEY
     delete process.env.XAI_API_KEY
@@ -193,6 +195,36 @@ describe('Kimi endpoint model ids', () => {
     expect(String(url)).toBe('https://open.bigmodel.cn/api/paas/v4/chat/completions')
     expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'glm-5.3-flash', reasoning_effort: 'low' })
     expect(new Headers(init?.headers).get('x-x-code-zhipu-reasoning-effort')).toBeNull()
+  })
+
+  it('injects Google xhigh thinkingLevel on the wire without losing includeThoughts or leaking internal headers', async () => {
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY = 'test-key'
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      Response.json({ error: { message: 'test stop' } }, { status: 400 }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const result = streamText({
+      model: createModelRegistry().languageModel('google:gemini-4-neon'),
+      messages: [{ role: 'user', content: 'hello' }],
+      headers: withGoogleReasoningHeader(undefined, 'xhigh'),
+      providerOptions: {
+        google: { thinkingConfig: { includeThoughts: true } },
+      },
+      onError: () => undefined,
+    })
+    for await (const _chunk of result.textStream) {
+      // The mock returns a deliberate error after the outbound request is captured.
+    }
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(String(url)).toContain('/models/gemini-4-neon:')
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      generationConfig: {
+        thinkingConfig: { includeThoughts: true, thinkingLevel: 'xhigh' },
+      },
+    })
+    expect(new Headers(init?.headers).get('x-x-code-google-reasoning-effort')).toBeNull()
   })
 
   it('serializes Anthropic cache breakpoints without putting a system role in messages', async () => {

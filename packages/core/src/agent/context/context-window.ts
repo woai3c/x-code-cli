@@ -54,23 +54,28 @@ const MODEL_CONTEXT_WINDOWS: ReadonlyMap<string, number> = new Map([
   ['anthropic:claude-opus-5-5', 1000000],
   ['anthropic:claude-sonnet-5-5', 1000000],
   ['anthropic:claude-haiku-5-5', 1000000],
-  // OpenAI — GPT-6.2 Astra/Sol and GPT-6 Luna share 1.05M context.
+  // OpenAI — GPT-6.3/6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra, and GPT-6 Luna share 1.05M context.
+  ['openai:gpt-6.3-astra', 1050000],
   ['openai:gpt-6.2-astra', 1050000],
   ['openai:gpt-6.2-sol', 1050000],
   ['openai:gpt-6.1-terra', 1050000],
   ['openai:gpt-6-luna', 1050000],
-  // Google — the Gemini 4 family and Gemini 3.8 Flash use a 1M window.
-  // gemini-4-argon is deprecated (auto-routes to Carbon) and retained here for session resume.
+  // Google — Gemini 4, Helium, and 3.5/3.8 Flash families use a 1M window.
+  // gemini-4-argon, gemini-4-hydrogen, and gemini-3.8-flash stay mapped for session resume.
   ['google:gemini-4-carbon', 1048576],
+  ['google:gemini-4-neon', 1048576],
+  ['google:gemini-helium', 1048576],
+  ['google:gemini-3.5-flash-lite', 1048576],
   ['google:gemini-4-argon', 1048576],
   ['google:gemini-4-hydrogen', 1048576],
   ['google:gemini-3.8-flash', 1048576],
   // DeepSeek
   ['deepseek:deepseek-flash', 1000000],
   ['deepseek:deepseek-v4-pro', 1000000],
-  // Alibaba — Qwen4 Max and Qwen3.8 Max/Flash extend to 1M. Values verified
-  // against https://help.aliyun.com/zh/model-studio/models.
+  // Alibaba — Qwen4 Max, Qwen4-35B-A3B, and Qwen3.8 Max/Flash extend to 1M.
+  // Values verified against https://help.aliyun.com/zh/model-studio/models.
   ['alibaba:qwen4-max', 1000000],
+  ['alibaba:qwen4-35b-a3b', 1000000],
   ['alibaba:qwen3.8-max', 1000000],
   ['alibaba:qwen3.8-flash', 1000000],
   // xAI — the Grok 4.5–4.7 tiers keep the 500k window.
@@ -78,6 +83,7 @@ const MODEL_CONTEXT_WINDOWS: ReadonlyMap<string, number> = new Map([
   ['xai:grok-4.6', 500000],
   ['xai:grok-4.5', 500000],
   // Zhipu
+  ['zhipu:glm-5.4', 1000000],
   ['zhipu:glm-5.3', 1000000],
   ['zhipu:glm-5.3-flash', 1000000],
   ['zhipu:glm-4.7-flash', 200000],
@@ -130,12 +136,16 @@ const MODEL_MAX_OUTPUT_TOKENS: ReadonlyMap<string, number> = new Map([
   ['anthropic:claude-opus-5-5', 128000],
   ['anthropic:claude-sonnet-5-5', 128000],
   ['anthropic:claude-haiku-5-5', 128000],
-  // OpenAI — GPT-6.2 tiers share a 128K output cap.
+  // OpenAI — GPT-6 tiers share a 128K output cap.
+  ['openai:gpt-6.3-astra', 128000],
   ['openai:gpt-6.2-astra', 128000],
   ['openai:gpt-6.2-sol', 128000],
   ['openai:gpt-6.1-terra', 128000],
   ['openai:gpt-6-luna', 128000],
   ['google:gemini-4-carbon', 65536],
+  ['google:gemini-4-neon', 65536],
+  ['google:gemini-helium', 65536],
+  ['google:gemini-3.5-flash-lite', 65536],
   ['google:gemini-4-argon', 65536],
   ['google:gemini-4-hydrogen', 65536],
   ['google:gemini-3.8-flash', 65536],
@@ -143,11 +153,14 @@ const MODEL_MAX_OUTPUT_TOKENS: ReadonlyMap<string, number> = new Map([
   // We cap at a generous but conservative 131072 to avoid edge-case 400s.
   ['deepseek:deepseek-flash', 131072],
   ['deepseek:deepseek-v4-pro', 131072],
-  // Alibaba — Qwen4 Max advertises a 384K ceiling; cap conservatively.
+  // Alibaba — Qwen4 Max advertises 262K-384K output; Qwen4-35B-A3B caps at
+  // 128K in non-thinking mode (256K in thinking mode), so stay within 128K.
   ['alibaba:qwen4-max', 262144],
+  ['alibaba:qwen4-35b-a3b', 131072],
   ['alibaba:qwen3.8-max', 65536],
   ['alibaba:qwen3.8-flash', 65536],
-  // Zhipu — GLM-5.3 and GLM-4.7-Flash document a 128K output ceiling.
+  // Zhipu — GLM-5.4, GLM-5.3, and GLM-4.7-Flash document a 128K output ceiling.
+  ['zhipu:glm-5.4', 131072],
   ['zhipu:glm-5.3', 131072],
   ['zhipu:glm-5.3-flash', 131072],
   ['zhipu:glm-4.7-flash', 131072],

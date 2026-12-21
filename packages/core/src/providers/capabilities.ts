@@ -258,11 +258,17 @@ export function capabilitiesOf(modelId: string): ProviderCapabilities {
  *  its explicit `vision` flag. For ids NOT in the catalog (user typed a custom
  *  variant), fall back to the provider-level image capability — permissive, so
  *  we don't block a vision model just because it isn't listed. */
+/** Text-only models retired from the interactive picker whose provider still
+ *  advertises API-level image support. Keeping them here protects resumed
+ *  sessions from sending binary image parts that the model rejects. */
+const LEGACY_TEXT_ONLY_MODELS = new Set(['zhipu:glm-5.3'])
+
 export function modelSupportsVision(modelId: string): boolean {
   const resolved = MODEL_ALIASES[modelId] ?? modelId
   if (getOpenAIAuthContext().mode === 'chatgpt' && resolved.startsWith('openai:')) {
     return getOpenAIChatGPTRuntimeModel(resolved)?.vision ?? false
   }
+  if (LEGACY_TEXT_ONLY_MODELS.has(resolved)) return false
   for (const models of Object.values(getProviderModels())) {
     for (const m of models) {
       if (m.id === resolved) return m.vision

@@ -21,9 +21,14 @@ afterEach(() => restoreOpenAIAuth())
 
 describe('reasoning tier eligibility and profiles', () => {
   it('gates granular reasoning tiers to matching model families rather than whole providers', () => {
+    expect(supportsReasoningTier('openai:gpt-6.3-astra')).toBe(true)
     expect(supportsReasoningTier('openai:gpt-6.2-sol')).toBe(true)
     expect(supportsReasoningTier('google:gemini-4-carbon')).toBe(true)
+    expect(supportsReasoningTier('google:gemini-4-neon')).toBe(true)
+    expect(supportsReasoningTier('google:gemini-helium')).toBe(true)
+    expect(supportsReasoningTier('google:gemini-3.5-flash-lite')).toBe(true)
     expect(supportsReasoningTier('deepseek:deepseek-flash')).toBe(true)
+    expect(supportsReasoningTier('zhipu:glm-5.4')).toBe(true)
     expect(supportsReasoningTier('zhipu:glm-5.3')).toBe(true)
 
     expect(supportsReasoningTier('google:gemini-2.5-pro')).toBe(false)
@@ -33,6 +38,25 @@ describe('reasoning tier eligibility and profiles', () => {
     expect(supportsReasoningTier('alibaba:qwen4-max')).toBe(false)
 
     expect(getReasoningTierOptions('google:gemini-4-carbon')?.map((t) => t.value)).toEqual(['low', 'medium', 'high'])
+    expect(getReasoningTierOptions('google:gemini-4-neon')?.map((t) => t.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ])
+    expect(getReasoningTierOptions('google:gemini-helium')?.map((t) => t.value)).toEqual([
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ])
+    expect(getReasoningTierOptions('google:gemini-3.5-flash-lite')?.map((t) => t.value)).toEqual([
+      'minimal',
+      'low',
+      'medium',
+      'high',
+    ])
     expect(getReasoningTierOptions('deepseek:deepseek-flash')?.map((t) => t.value)).toEqual([
       'none',
       'low',
@@ -40,7 +64,7 @@ describe('reasoning tier eligibility and profiles', () => {
       'max',
     ])
     expect(PROVIDER_MODELS.google?.map((m) => m.id)).not.toContain('google:gemini-4-argon')
-    expect(getReasoningTierOptions('openai:gpt-6.2-sol')?.map((t) => t.value)).toEqual([
+    expect(getReasoningTierOptions('openai:gpt-6.3-astra')?.map((t) => t.value)).toEqual([
       'low',
       'medium',
       'high',
@@ -49,16 +73,23 @@ describe('reasoning tier eligibility and profiles', () => {
     ])
   })
 
-  it('floors disabled reasoning to low for models that reject off, including uncatalogued Gemini 3.8/4 ids', () => {
+  it('floors disabled reasoning to low or minimal for models that reject off, including uncatalogued Gemini 3.8/4 ids', () => {
     for (const id of [
       'anthropic:claude-fable-5-2',
+      'openai:gpt-6.3-astra',
       'openai:gpt-6.2-astra',
       'google:gemini-4-carbon',
+      'google:gemini-4-neon',
       'google:gemini-4-future-model',
       'google:gemini-3.8-flash-001',
+      'zhipu:glm-5.4',
       'zhipu:glm-5.3',
     ]) {
       expect(getReasoningEffort(id, false) ?? getReasoningLevel(id, false), id).toBe('low')
+    }
+    for (const id of ['google:gemini-helium', 'google:gemini-3.5-flash-lite']) {
+      expect(getReasoningEffort(id, false), id).toBe('minimal')
+      expect(getReasoningLevel(id, false), id).toBe('minimal')
     }
     expect(getReasoningLevel('google:gemini-3.5-flash', false)).toBe('none')
     expect(getReasoningLevel('google:gemini-2.5-pro', false)).toBe('none')
@@ -80,6 +111,9 @@ describe('getReasoningLevel and getThinkingProviderOptions', () => {
     expect(getThinkingProviderOptions('alibaba:qwen4-max', true)).toEqual({ alibaba: { enableThinking: true } })
     expect(getThinkingProviderOptions('alibaba:qwen4-max', false)).toEqual({ alibaba: { enableThinking: false } })
     expect(getThinkingProviderOptions('zhipu:glm-4.7', false)).toEqual({ zhipu: { thinking: { type: 'disabled' } } })
+    expect(getThinkingProviderOptions('zhipu:glm-5.4', false)).toEqual({
+      zhipu: { thinking: { type: 'enabled' }, reasoningEffort: 'low' },
+    })
     expect(getThinkingProviderOptions('zhipu:glm-5.3-flash', false)).toEqual({
       zhipu: { thinking: { type: 'enabled' }, reasoningEffort: 'low' },
     })
@@ -87,6 +121,9 @@ describe('getReasoningLevel and getThinkingProviderOptions', () => {
       zhipu: { thinking: { type: 'enabled' }, reasoningEffort: 'high' },
     })
 
+    expect(getReasoningLevel('google:gemini-4-neon', false, 'xhigh')).toBeUndefined()
+    expect(getReasoningLevel('google:gemini-helium', false, 'xhigh')).toBeUndefined()
+    expect(getReasoningLevel('google:gemini-4-neon', false, 'high')).toBe('high')
     expect(getReasoningLevel('moonshotai:kimi-k3.1-pro', false, 'max')).toBe('xhigh')
     expect(getReasoningLevel('deepseek:deepseek-flash', false, 'max')).toBeUndefined()
     expect(getReasoningLevel('deepseek:deepseek-flash', true, 'none')).toBe('none')
@@ -96,6 +133,9 @@ describe('getReasoningLevel and getThinkingProviderOptions', () => {
     })
     expect(getThinkingProviderOptions('anthropic:claude-opus-5-5', true, 'max')).toEqual({
       anthropic: { thinking: { type: 'adaptive' }, effort: 'max' },
+    })
+    expect(getThinkingProviderOptions('openai:gpt-6.3-astra', true, 'max')).toEqual({
+      openai: { reasoningEffort: 'max' },
     })
     expect(getThinkingProviderOptions('openai:gpt-6.2-astra', true, 'max')).toEqual({
       openai: { reasoningEffort: 'max' },

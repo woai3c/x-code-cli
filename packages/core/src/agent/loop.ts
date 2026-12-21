@@ -22,7 +22,7 @@ import { listMcpResources, readMcpResource } from '../mcp/resources.js'
 import { bridgeMcpTool, toSystemPromptEntries } from '../mcp/tool-bridge.js'
 import { listAgentsTool, sendMessageTool } from '../peers/tools.js'
 import { applyCacheControl, openAICacheComparisonTtlMs } from '../providers/cache-control.js'
-import { withXaiReasoningHeader, withZhipuReasoningHeader } from '../providers/registry.js'
+import { withGoogleReasoningHeader, withXaiReasoningHeader, withZhipuReasoningHeader } from '../providers/registry.js'
 import {
   getReasoningEffort,
   getReasoningLevel,
@@ -521,6 +521,9 @@ async function runTurnAttempt(
   const mergedProviderOptions = mergeThinkingOptions(cached.providerOptions, thinkingOptions)
   const provider = options.modelId.split(':')[0]
   let requestHeaders = cached.headers
+  if (provider === 'google' && effectiveEffort === 'xhigh') {
+    requestHeaders = withGoogleReasoningHeader(requestHeaders, effectiveEffort)
+  }
   if (provider === 'zhipu') requestHeaders = withZhipuReasoningHeader(requestHeaders, effectiveEffort)
   if (provider === 'xai') requestHeaders = withXaiReasoningHeader(requestHeaders, effectiveEffort)
 
