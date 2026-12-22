@@ -4,7 +4,7 @@
 // management. This module is UI-only — it never touches the core
 // agent loop.
 import type { DisplayMessage, DisplayToolCall, ModelMessage } from '@x-code-cli/core'
-import { TOOL_SEARCH_TOOL_NAME, extractText } from '@x-code-cli/core'
+import { TOOL_SEARCH_TOOL_NAME, extractText, sanitizeBrowserDiagnostic } from '@x-code-cli/core'
 
 type ContentPartLike = {
   type?: string
@@ -106,7 +106,49 @@ export function modelMessagesToDisplay(messages: ModelMessage[]): DisplayMessage
   return out
 }
 
-export function previewSubInput(input: Record<string, unknown>): string {
+export function formatSubToolName(toolName: string): string {
+  if (toolName.startsWith('browser__browser_')) return `browser:${toolName.slice('browser__browser_'.length)}`
+  if (toolName.startsWith('browser__')) return `browser:${toolName.slice('browser__'.length)}`
+  return toolName
+}
+
+export function previewSubInput(input: Record<string, unknown>, toolName = ''): string {
+  const isBrowser = toolName.startsWith('browser__') || toolName.startsWith('browser_')
+  if (isBrowser) {
+    const op = toolName.replace(/^browser__(?:browser_)?/, '').replace(/^browser_/, '')
+    if (typeof input.url === 'string' && input.url.trim()) {
+      return sanitizeBrowserDiagnostic(input.url, 80, '')
+    }
+    const ref =
+      typeof input.target === 'string' && input.target.trim()
+        ? input.target.trim()
+        : typeof input.ref === 'string' && input.ref.trim()
+          ? input.ref.trim()
+          : ''
+    if (op === 'type' || op === 'fill_form') {
+      const element = typeof input.element === 'string' ? input.element.trim() : ''
+      const refTag = ref ? `[${ref}]` : ''
+      const fieldCount = Array.isArray(input.fields) ? `${input.fields.length} field(s)` : ''
+      const label = [element, refTag, fieldCount].filter(Boolean).join(' ')
+      return label.length > 80 ? label.slice(0, 77) + '...' : label
+    }
+    if (typeof input.element === 'string' && input.element.trim()) {
+      const refTag = ref ? ` [${ref}]` : ''
+      const combined = `${input.element.trim()}${refTag}`
+      return combined.length > 80 ? combined.slice(0, 77) + '...' : combined
+    }
+    if (typeof input.action === 'string' && input.action.trim()) {
+      const idx = typeof input.index === 'number' ? ` #${input.index}` : ''
+      return `${input.action.trim()}${idx}`
+    }
+    if (typeof input.x === 'number' && typeof input.y === 'number') {
+      return `(${Math.round(input.x)}, ${Math.round(input.y)})`
+    }
+    if (ref) return `[${ref}]`
+    if (typeof input.key === 'string' && input.key.trim()) return input.key.trim()
+    return ''
+  }
+
   const val =
     (input.filePath as string) ??
     (input.command as string) ??

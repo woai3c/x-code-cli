@@ -3,6 +3,7 @@ import type { EditDiffPayload } from '@x-code-cli/core'
 
 import { createGoalToolLifecycleCallbacks, createToolLifecycleCallbacks } from '../src/ui/agent/agent-tool-lifecycle.js'
 import type { AgentState } from '../src/ui/agent/types.js'
+import { getToolInputPreview, getToolLabel, getToolResultSummary } from '../src/ui/utils.js'
 
 function makeState(overrides: Partial<AgentState> = {}): AgentState {
   return {
@@ -192,6 +193,68 @@ describe('createToolLifecycleCallbacks', () => {
       aborted: false,
     })
     expect(test.getState().activeToolCalls[0]?.progress).toBe('Done (3t, 1.5k tok, 2.4s)')
+  })
+
+  it('formats browser sub-agent tool previews cleanly while redacting URL tokens and typed text', () => {
+    const test = setup(
+      makeState({
+        activeToolCalls: [{ id: 'task-b', toolName: 'task', input: { description: 'check app' } }],
+      }),
+    )
+
+    test.callbacks.onSubAgentEvent?.({
+      kind: 'tool-call',
+      toolCallId: 'task-b',
+      subToolName: 'browser__browser_navigate',
+      subInput: { url: 'https://app.example.test/auth?token=super-secret' },
+    })
+    test.callbacks.onSubAgentEvent?.({
+      kind: 'tool-call',
+      toolCallId: 'task-b',
+      subToolName: 'browser__browser_click',
+      subInput: { element: 'Sign in', ref: 'e12' },
+    })
+    test.callbacks.onSubAgentEvent?.({
+      kind: 'tool-call',
+      toolCallId: 'task-b',
+      subToolName: 'browser__browser_type',
+      subInput: { element: 'Password', ref: 'e15', text: 'my-secret-password' },
+    })
+    test.callbacks.onSubAgentEvent?.({
+      kind: 'tool-call',
+      toolCallId: 'task-b',
+      subToolName: 'browser__browser_click',
+      subInput: { target: 'e42' },
+    })
+    test.callbacks.onSubAgentEvent?.({
+      kind: 'tool-call',
+      toolCallId: 'task-b',
+      subToolName: 'browser__browser_type',
+      subInput: { target: 'e43', text: 'secret-otp-code' },
+    })
+
+    const history = test.getState().activeToolCalls[0]?.subToolHistory ?? []
+    expect(history[0]).toBe('browser:navigate: https://app.example.test/auth?token=[REDACTED]')
+    expect(history[1]).toBe('browser:click: Sign in [e12]')
+    expect(history[2]).toBe('browser:type: Password [e15]')
+    expect(history[2]).not.toContain('my-secret-password')
+    expect(history[3]).toBe('browser:click: [e42]')
+    expect(history[4]).toBe('browser:type: [e43]')
+    expect(history[4]).not.toContain('secret-otp-code')
+
+    expect(getToolLabel('browserVisualCheck')).toBe('VisualCheck')
+    expect(getToolInputPreview('browserVisualCheck', { url: 'http://localhost:5173/settings' })).toBe(
+      'http://localhost:5173/settings',
+    )
+    expect(
+      getToolResultSummary(
+        'browserVisualCheck',
+        'Visual check captured for http://localhost:5173/settings\nLayout checks: ok (no horizontal overflow, 0 broken images)\nConsole errors:\n(none reported)\nFailed network requests:\n(none reported)',
+        'completed',
+      ),
+    ).toBe(
+      'Visual check captured for http://localhost:5173/settings\nlayout: ok (no horizontal overflow, 0 broken images) · 0 console errors · 0 failed requests',
+    )
   })
 })
 

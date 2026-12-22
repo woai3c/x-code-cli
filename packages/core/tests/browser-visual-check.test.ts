@@ -109,7 +109,10 @@ describe('runBrowserVisualCheck', () => {
       { abortSignal: controller.signal },
     )
 
-    expect(getBrowserMcpMock).toHaveBeenCalledWith(controller.signal)
+    expect(getBrowserMcpMock).toHaveBeenCalledWith(controller.signal, {
+      purpose: 'visual-check',
+      onProgress: undefined,
+    })
     expect(callTool.mock.calls.map(([name]) => name)).toEqual([
       'browser__browser_tabs',
       'browser__browser_tabs',
@@ -369,5 +372,71 @@ describe('runBrowserVisualCheck', () => {
     expect(result.text).toContain('Warning: browser cleanup was incomplete')
     expect(result.text).toContain('temporary tab may still be open')
     expect(result.text).toContain('original tab was not restored')
+  })
+
+  it('reports deterministic DOM layout issues and filters/redacts failed network requests', async () => {
+    const image = { data: 'JPEG_BASE64', mediaType: 'image/jpeg' }
+    const callTool = vi.fn(async (name: string, input: Record<string, unknown>) => {
+      if (name.endsWith('browser_tabs')) {
+        if (input.action === 'list') return mcpResult(LISTED_TABS)
+        if (input.action === 'new') return mcpResult(OPENED_TABS)
+      }
+      if (name.endsWith('browser_evaluate')) {
+        const fn = String(input.function ?? '')
+        if (fn.includes('__X_CODE_VISUAL_PROBE__:')) {
+          return mcpResult(
+            `### Result\n${JSON.stringify(
+              '__X_CODE_VISUAL_PROBE__:' +
+                JSON.stringify({
+                  url: 'http://localhost:5173/dashboard',
+                  layout: {
+                    horizontalOverflowPx: 48,
+                    brokenImages: ['/broken-hero.png?token=img-secret'],
+                    emptyBody: false,
+                  },
+                }),
+            )}`,
+          )
+        }
+        return evaluatedFor(input.function)
+      }
+      if (name.endsWith('browser_take_screenshot')) return mcpResult('captured', [image])
+      if (name.endsWith('browser_console_messages')) return mcpResult('')
+      if (name.endsWith('browser_network_requests')) {
+        return mcpResult(
+          [
+            '[GET] http://localhost:5173/api/ok => [200] OK',
+            '[GET] http://localhost:5173/api/user?access_token=secret-net => [500] Internal Server Error',
+            '[POST] http://localhost:5173/api/save => [FAILED] net::ERR_CONNECTION_REFUSED',
+          ].join('\n'),
+        )
+      }
+      return mcpResult('ok')
+    })
+
+    const mockBrowser = browserWith(callTool)
+    const baseList = mockBrowser.registry.list
+    mockBrowser.registry.list = () => [
+      ...baseList(),
+      {
+        rawName: 'browser_network_requests',
+        callableName: 'browser__browser_network_requests',
+        serverName: 'browser',
+        description: '',
+        inputSchema: {},
+      },
+    ]
+    getBrowserMcpMock.mockResolvedValue({ ...mockBrowser, launchMode: 'attached', attachedChannel: 'chrome' })
+
+    const result = await runBrowserVisualCheck({ url: 'http://localhost:5173/dashboard', waitMs: 0 }, {})
+
+    expect(result.text).toContain('attached to Google Chrome')
+    expect(result.text).toContain('horizontal overflow (+48px)')
+    expect(result.text).toContain('broken images (1)')
+    expect(result.text).not.toContain('img-secret')
+    expect(result.text).not.toContain('secret-net')
+    expect(result.text).not.toContain('/api/ok')
+    expect(result.text).toContain('[500] Internal Server Error')
+    expect(result.text).toContain('[FAILED] net::ERR_CONNECTION_REFUSED')
   })
 })

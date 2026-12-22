@@ -80,80 +80,119 @@ use a configured vision-capable provider to receive a text description.
 Lightweight visual checking is independent: the main agent can use
 `browserVisualCheck` for local web apps by default, without `/browser on`.
 
-**Enable interactive Browser Use** (either way):
+**Enable interactive Browser Use** (any of the three):
 
 - At runtime: `/browser on` (hot — no restart; `/browser off` disables it and
-  leaves the shared browser available when visual checks are still on)
+  leaves the shared browser connection available when visual checks are still on)
+- Session-only CLI flag: `xc --browser` (does not change saved config)
 - Config: `"browser": { "enabled": true }` in `~/.x-code/config.json`
 
 Automatic local visual checks default to on. Toggle them independently with
 `/browser check-on` / `/browser check-off`, or set
 `"browser": { "visualCheck": false }`.
 
-**Prerequisites**: Node and Chrome installed locally; no Chrome extension is
-required. The first use launches a separate managed browser through a pinned,
-tested `@playwright/mcp` release (tens of seconds). Optional config:
+**Reuse your already-open browser by default (signed-in state preserved)**:
+
+X-Code defaults to `mode: "attach"`, attaching to your already-open Chrome or
+Edge browser via remote debugging so existing cookies, SSO, and 2FA sessions
+are reused without opening a blank browser.
+
+1. Open `chrome://inspect/#remote-debugging` in Chrome (or
+   `edge://inspect/#remote-debugging` in Edge) and check **Allow remote
+   debugging for this browser instance**.
+2. On first connect, approve the browser's remote-debugging permission prompt.
+3. Exiting the CLI or running `/browser close` closes only the CDP WebSocket —
+   it **never closes your real browser or existing tabs**, and the `browser`
+   sub-agent is instructed not to close or disturb unrelated user tabs.
+
+If no debuggable browser is running, interactive `browser` tasks report a
+one-step setup hint instead of silently opening a blank browser. Local
+`browserVisualCheck` calls automatically fall back to a temporary headless
+isolated instance (`--isolated --headless`) so local UI checks never block your
+workflow, and automatically upgrade to the attached browser once available.
+
+**`/browser` commands**:
+
+- `/browser` or `/browser status` — show enabled state, connection mode, live
+  session status, and open-browser attach readiness (also reported by `/doctor`)
+- `/browser mode <attach|auto|extension|managed|isolated>`:
+  - `attach` (default): attach to an open Chrome/Edge instance; fail with setup
+    instructions for interactive tasks when none is detected; fall back to
+    headless isolated for local visual checks
+  - `auto`: attach when an open browser is ready, otherwise fall back to a
+    managed browser
+  - `extension`: connect via the Playwright Browser Extension (with tab groups)
+  - `managed`: launch a dedicated per-workspace persistent profile (guarded by
+    a workspace profile lease)
+  - `isolated`: launch an ephemeral in-memory browser per session
+- `/browser attach <auto|chrome|msedge|http://127.0.0.1:9222>` — auto-detect an
+  open browser, pick a specific Chromium channel, or connect to an explicit CDP
+  endpoint (such as `--remote-debugging-port`, Electron apps, or SSH tunnels)
+- `/browser headless <on|off>` — toggle headless launches for `managed` /
+  `isolated` modes
+- `/browser close` — disconnect the attached browser or close a managed browser
+
+**Prerequisites**: Node and Chrome/Edge installed locally; no Chrome extension
+is required for default `attach` mode. First use starts a pinned, tested
+`@playwright/mcp` release with `--no-webmcp` and URL secret redaction enabled.
+Optional config:
 
 ```json
 {
   "browser": {
     "enabled": true,
     "visualCheck": true,
-    "headless": false,
+    "mode": "attach",
     "browser": "chrome",
+    "headless": false,
     "viewport": "1280,800",
     "vision": true
   }
 }
 ```
 
-> `headless` defaults to `false` (a visible window, so you can watch); `browser`
-> defaults to `chrome` (your installed Google Chrome) and also accepts
-> `chromium` / `msedge` / `firefox` / `webkit`. `vision` controls the extra
-> coordinate-based controls, while screenshots themselves remain available.
-
-Choosing `chrome` selects the installed Chrome executable, not the profile of
-your everyday Chrome window. Playwright launches a separate managed profile;
-it can retain its own cookies and local storage between runs for the same
-workspace, but it does not attach to your existing tabs or normal Chrome
-cookies. No extension is required. If two `xc` instances in the same workspace
-try to use that persistent profile, the first browser owner wins; the other
-instance reports the existing session before launching Chrome instead of
-silently switching to a temporary profile and losing signed-in state. X-Code
-reclaims a lease left by a crashed process, while Chrome's own profile lock
-remains the final fallback.
+> `browser` defaults to `chrome`. Attach mode probes `chrome`, `chrome-beta`,
+> `chrome-dev`, `chrome-canary`, and `msedge` channels; `managed` / `isolated`
+> also accept `chromium`, `firefox`, and `webkit`. Set `"cdpEndpoint"` for an
+> explicit CDP URL or `"profileDirName"` for `extension` mode. `vision` controls
+> extra coordinate-based mouse controls while screenshots remain available.
 
 The system prompt asks the model to choose between two paths:
 
 - After visual web changes, the default-enabled `browserVisualCheck` opens a
   local `localhost` page in a temporary tab and returns one viewport screenshot
-  plus a compact console-error summary. It verifies the final URL before and
-  after capture, rejects external redirects, closes the temporary tab by its
-  stable Playwright Page identity, then restores the prior Page through the MCP
-  tab API. Incomplete close/restore cleanup is reported explicitly. Navigation
-  snapshots never enter model context, and the image is replaced with a short
-  placeholder after the model has inspected it. Raw screenshot base64 is not written to the project's
-  `~/.x-code/projects/<project-key>/sessions/*.jsonl`; occasional MCP output files live only under the
-  current system temp directory and are left to the OS or cache cleaners. Three
-  consecutive checks without a file modification trip a circuit breaker; a
+  plus deterministic DOM layout checks (horizontal overflow, broken images,
+  blank body), console errors, and failed network requests (4xx/5xx/FAILED). It
+  verifies the final URL before and after capture, rejects external redirects,
+  closes the temporary tab by its stable Playwright Page identity, then restores
+  the prior Page through the MCP tab API. Incomplete close/restore cleanup is
+  reported explicitly. Navigation snapshots never enter model context, and the
+  image is replaced with a short placeholder after the model has inspected it.
+  Raw screenshot base64 is not written to `~/.x-code/projects/<project-key>/sessions/*.jsonl`;
+  occasional MCP output files live only under the current system temp directory.
+  Three consecutive checks without a file modification trip a circuit breaker; a
   successful edit resets it.
 - Clicking, typing, authentication, and other multi-step flows require
-  `/browser on` and use the interactive `browser` sub-agent.
+  `/browser on` (or `xc --browser`) and use the interactive `browser`
+  sub-agent. Older page snapshots embedded in prior browser actions are
+  surgically pruned so only the newest snapshot stays in full context while
+  keeping prior URLs, results, and errors. When hitting a login wall, 2FA,
+  CAPTCHA, or sensitive submission, the `browser` sub-agent can pause in place
+  via `askUser` so you can finish the step in the browser and resume without
+  losing context.
 
 This is a model decision, not a deterministic post-build hook, so it can be
 skipped. You can explicitly ask for a visual check when verification matters.
 
-**Isolation**: the full browser tool set (navigate / snapshot / click …) remains
-private to the `browser` sub-agent. The main loop only exposes the narrow
-`browserVisualCheck` interface. Both paths reuse the same stateful browser
-process and serialize complete browser tasks so their shared current tab cannot
-interfere. It closes on CLI exit or when both features are off; if you close it
-yourself, the next task reconnects automatically. A visual check sends the
-captured local UI image to the active vision model, or—after a progress/result
-notice—to a configured vision-caption model when the active model is text-only.
-Screenshots, page content, and console output are always treated as untrusted
-data, never instructions; common secrets and terminal control sequences are
-scrubbed from console and browser-startup diagnostics.
+**Isolation and security**: the full browser tool set (navigate / snapshot /
+click …) remains private to the `browser` sub-agent. The main loop only exposes
+the narrow `browserVisualCheck` interface. Both paths share one serialized
+browser session. Attached sessions hide `browser_close`, disable page WebMCP
+tool injection (`--no-webmcp`), and keep `browser_evaluate` and
+`browser_file_upload` gated behind per-call confirmation ("yes" approves a
+single call rather than the entire session). Screenshots, page content, console
+logs, and network output are always treated as untrusted data, and common
+secrets and terminal control sequences are scrubbed from diagnostics.
 
 The `localhost` restriction covers only the top-level page and its final
 redirects; it is not a network sandbox. The local application can still load

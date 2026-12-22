@@ -1430,3 +1430,103 @@ describe('manualToolExecutors context and error propagation', () => {
     expect(runSubAgentLoop).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('processToolCalls per-call MCP permissions', () => {
+  it('re-prompts on every call for per-call-only MCP tools when the user approves once with yes', async () => {
+    const { McpPermissionStore } = await import('../src/mcp/permissions.js')
+    const permissions = new McpPermissionStore()
+    permissions.markPerCallOnly('browser__browser_evaluate')
+
+    const callTool = vi.fn(async () => ({ text: 'ok', isError: false }))
+    const mcpRegistry = {
+      get: (name: string) =>
+        name === 'browser__browser_evaluate'
+          ? { callableName: name, rawName: 'browser_evaluate', serverName: 'browser', description: '', inputSchema: {} }
+          : undefined,
+      callTool,
+    }
+
+    const onAskPermission = vi.fn(async () => 'yes' as const)
+    const state = createLoopState('default')
+    state.messages.push(
+      { role: 'user', content: 'run script twice' } as ModelMessage,
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool-call',
+            toolCallId: 'eval-1',
+            toolName: 'browser__browser_evaluate',
+            input: { function: '() => 1' },
+          },
+          {
+            type: 'tool-call',
+            toolCallId: 'eval-2',
+            toolName: 'browser__browser_evaluate',
+            input: { function: '() => 2' },
+          },
+        ],
+      } as ModelMessage,
+    )
+
+    await processToolCalls(
+      [
+        { toolName: 'browser__browser_evaluate', toolCallId: 'eval-1', input: { function: '() => 1' } },
+        { toolName: 'browser__browser_evaluate', toolCallId: 'eval-2', input: { function: '() => 2' } },
+      ],
+      state,
+      { ...options, mcpRegistry: mcpRegistry as never, mcpPermissionStore: permissions },
+      makeCallbacks({ onAskPermission }),
+      stubModel,
+    )
+
+    expect(onAskPermission).toHaveBeenCalledTimes(2)
+    expect(callTool).toHaveBeenCalledTimes(2)
+    expect(await permissions.isApproved('browser__browser_evaluate')).toBe(false)
+  })
+
+  it('normalizes browser_take_screenshot to viewport CSS-scale JPEG without mutating the committed assistant input', async () => {
+    const callTool = vi.fn(async () => ({ text: 'captured', isError: false }))
+    const mcpRegistry = {
+      get: (name: string) =>
+        name === 'browser__browser_take_screenshot'
+          ? {
+              callableName: name,
+              rawName: 'browser_take_screenshot',
+              serverName: 'browser',
+              description: '',
+              inputSchema: {},
+            }
+          : undefined,
+      callTool,
+    }
+
+    const originalInput = { type: 'png', scale: 'device', fullPage: true, filename: 'shot.png' }
+    const state = createLoopState('default')
+    state.messages.push(
+      { role: 'user', content: 'take screenshot' } as ModelMessage,
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool-call',
+            toolCallId: 'shot-1',
+            toolName: 'browser__browser_take_screenshot',
+            input: originalInput,
+          },
+        ],
+      } as ModelMessage,
+    )
+
+    await processToolCalls(
+      [{ toolName: 'browser__browser_take_screenshot', toolCallId: 'shot-1', input: originalInput }],
+      state,
+      { ...options, trustMode: true, mcpRegistry: mcpRegistry as never },
+      makeCallbacks(),
+      stubModel,
+    )
+
+    expect(callTool).toHaveBeenCalledWith('browser__browser_take_screenshot', { type: 'jpeg', scale: 'css' }, undefined)
+    expect(originalInput).toEqual({ type: 'png', scale: 'device', fullPage: true, filename: 'shot.png' })
+  })
+})

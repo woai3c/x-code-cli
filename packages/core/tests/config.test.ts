@@ -279,17 +279,32 @@ describe('stream config', () => {
 })
 
 describe('browser config', () => {
-  it('normalizes supported channels and bounded viewport dimensions', () => {
-    expect(resolveBrowserConfig({ browser: 'chromium', viewport: '1440x900', headless: true })).toEqual({
-      browser: 'chromium',
+  it('normalizes supported modes, CDP endpoints, channels, profile names, and bounded viewport dimensions', () => {
+    expect(
+      resolveBrowserConfig({
+        mode: 'attach',
+        cdpEndpoint: ' http://127.0.0.1:9222 ',
+        profileDirName: 'Profile 1',
+        browser: 'chrome-canary',
+        viewport: '1440x900',
+        headless: true,
+      }),
+    ).toEqual({
+      mode: 'attach',
+      cdpEndpoint: 'http://127.0.0.1:9222',
+      profileDirName: 'Profile 1',
+      browser: 'chrome-canary',
       viewport: '1440,900',
       headless: true,
     })
   })
 
-  it('drops malformed browser settings and invalid custom argv', () => {
+  it('drops malformed browser settings, unsafe CDP schemes, traversal profile names, and invalid custom argv', () => {
     expect(
       resolveBrowserConfig({
+        mode: 'remote-magic',
+        cdpEndpoint: 'javascript:alert(1)',
+        profileDirName: '../Escape',
         browser: 'safari',
         viewport: '99999,1',
         command: ' custom-browser ',

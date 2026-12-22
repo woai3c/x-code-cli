@@ -3,7 +3,7 @@ import type { AgentCallbacks, DisplayMessage, DisplayToolCall, EditDiffPayload }
 
 import { isCollapsibleReadOnlyTool } from '../utils.js'
 import type { AgentState } from './types.js'
-import { previewSubInput } from './use-agent-display.js'
+import { formatSubToolName, previewSubInput } from './use-agent-display.js'
 
 interface MutableRef<T> {
   current: T
@@ -138,7 +138,9 @@ export function createToolLifecycleCallbacks({
           const index = previous.activeToolCalls.findIndex((tool) => tool.id === event.toolCallId)
           if (index < 0) return previous
           const tool = previous.activeToolCalls[index]!
-          const label = `${event.subToolName}: ${previewSubInput((event.subInput as Record<string, unknown>) ?? {})}`
+          const toolName = formatSubToolName(event.subToolName)
+          const preview = previewSubInput((event.subInput as Record<string, unknown>) ?? {}, event.subToolName)
+          const label = preview ? `${toolName}: ${preview}` : toolName
           const history = [...(tool.subToolHistory ?? []), label]
           const activeToolCalls = previous.activeToolCalls.slice()
           activeToolCalls[index] = { ...tool, progress: label, subToolHistory: history }

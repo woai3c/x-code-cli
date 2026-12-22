@@ -45,7 +45,11 @@ import { classifyApiError, isContextTooLongError, isImageDataError } from './api
 import { markExpectedCacheMiss } from './cache-stats.js'
 import { checkAndCompressContext, handleContextTooLong } from './context/compression.js'
 import { getCompressionThreshold, getMaxOutputTokens } from './context/context-window.js'
-import { collapseConsumedToolResults, collapseStaleToolResults } from './context/tool-result-pruning.js'
+import {
+  collapseConsumedToolResults,
+  collapseStaleBrowserSnapshots,
+  collapseStaleToolResults,
+} from './context/tool-result-pruning.js'
 import { repairOrphanTrackedToolCalls } from './context/tool-result-sanitize.js'
 import { createLoopState } from './loop-state.js'
 import type { LoopState, StepStats } from './loop-state.js'
@@ -432,17 +436,26 @@ async function runTurnAttempt(
   let cachePrefixRewritten =
     transcriptChanged && entriesBeforeRepair.some((entry, index) => state.trackedMessages[index] !== entry)
 
-  // Browser sub-agents keep only their latest snapshot/screenshot. The root
-  // visual-check image is even shorter-lived: once a later assistant message
-  // proves the model has inspected it, replace it before any subsequent call.
+  // Browser sub-agents keep only their latest snapshot (across both explicit
+  // snapshots and snapshots embedded in action tool results) and latest
+  // screenshot. The root visual-check image is even shorter-lived: once a
+  // later assistant message proves the model has inspected it, replace it.
   const collapsibleToolResults =
     state.agentRole === 'sub-agent'
       ? options.collapseStaleToolResults
       : [...new Set([...(options.collapseStaleToolResults ?? []), BROWSER_VISUAL_CHECK_TOOL_NAME])]
   if (collapsibleToolResults?.length) {
-    const collapsed = collapseStaleToolResults(state.messages, collapsibleToolResults)
-    transcriptChanged = collapsed || transcriptChanged
-    cachePrefixRewritten ||= collapsed
+    if (collapsibleToolResults.includes('browser_snapshot')) {
+      const collapsedSnapshots = collapseStaleBrowserSnapshots(state.messages)
+      transcriptChanged = collapsedSnapshots || transcriptChanged
+      cachePrefixRewritten ||= collapsedSnapshots
+    }
+    const remainingSuffixes = collapsibleToolResults.filter((suffix) => suffix !== 'browser_snapshot')
+    if (remainingSuffixes.length > 0) {
+      const collapsed = collapseStaleToolResults(state.messages, remainingSuffixes)
+      transcriptChanged = collapsed || transcriptChanged
+      cachePrefixRewritten ||= collapsed
+    }
   }
   if (state.agentRole === 'root') {
     const collapsed = collapseConsumedToolResults(state.messages, [BROWSER_VISUAL_CHECK_TOOL_NAME])

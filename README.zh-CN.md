@@ -215,7 +215,7 @@ xc -m sonnet "重构 formatDate 函数"    # 指定模型
 - **Skills** — `SKILL.md` 描述可复用工作流模板（自动识别 `.agents/skills/`、`.claude/skills/` 与 `.x-code/skills/`），`/<skill-name>` 或 `activateSkill` 触发
 - **自定义斜杠命令** — markdown 文件放进 `~/.x-code/commands/` 或项目级目录，`/<name>` 直接使用
 - **Hooks** — 10 个生命周期事件回调，用 shell 命令拦截/改写 Agent 行为
-- **浏览器自动化** — 默认可对本地 UI 做一次性截图检查（`/browser check-off` 可关闭）；`/browser on` 另行开启交互式浏览器子 Agent
+- **浏览器自动化** — 默认可对本地 UI 做一次性截图与布局/Console/网络失败检查（`/browser check-off` 可关闭）；`/browser on` 或 `--browser` 另行开启交互式浏览器子 Agent，默认附着到你已打开的 Chrome/Edge 复用登录态
 
 ### 终端体验
 
@@ -238,6 +238,7 @@ xc [options] [prompt]
 --trust, -t           信任模式：跳过普通工具确认（含 Peer 触发的工作）
 --print, -p           非交互模式：输出结果后退出
 --plan                Plan 模式（只读探索，批准后才执行）
+--browser             本次会话启用交互式 Browser Use（默认附着已打开的 Chrome/Edge 复用登录态）
 --name <名称>         为交互式 Session 命名并启用本机跨会话消息
 --continue, -c        恢复最近一次会话
 --resume, -r [id|名称] 恢复会话：无参数打开选择器，指定 ID 或分叉名称直达

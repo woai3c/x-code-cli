@@ -771,6 +771,7 @@ async function handleBrowserVisualCheck(ctx: HandlerCtx): Promise<void> {
   try {
     const result = await runBrowserVisualCheck(ctx.input, {
       abortSignal: options.abortSignal,
+      onProgress: (message) => reportProgress(toolCallId, message),
     })
     const delivered = await deliverToolImages(ctx, result.text, result.images, {
       captionPrompt: VISUAL_CHECK_CAPTION_PROMPT,
@@ -1374,7 +1375,7 @@ async function handleMcpToolCall(ctx: HandlerCtx, deferred: ModelMessage[]): Pro
     }
     if (permissions) {
       if (choice === 'allow-always') await permissions.approvePermanently(toolName)
-      else permissions.approveForSession(toolName)
+      else if (!permissions.isPerCallOnly(toolName)) permissions.approveForSession(toolName)
     }
   }
 
@@ -1384,12 +1385,15 @@ async function handleMcpToolCall(ctx: HandlerCtx, deferred: ModelMessage[]): Pro
 function normalizeMcpToolInput(ctx: HandlerCtx): void {
   const entry = ctx.options.mcpRegistry?.get(ctx.toolName)
   if (!entry || !ctx.input || typeof ctx.input !== 'object') return
-  const args = ctx.input
-  if (entry.rawName === 'browser_snapshot' || entry.rawName === 'browser_take_screenshot') delete args.filename
+  if (entry.rawName !== 'browser_snapshot' && entry.rawName !== 'browser_take_screenshot') return
+  const args = { ...ctx.input }
+  delete args.filename
   if (entry.rawName === 'browser_take_screenshot') {
     args.type = 'jpeg'
+    args.scale = 'css'
     delete args.fullPage
   }
+  ctx.input = args
 }
 
 async function executeApprovedMcpTool(

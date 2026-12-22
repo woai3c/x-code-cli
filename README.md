@@ -215,7 +215,7 @@ xc -m sonnet "Refactor the formatDate function" # Specify a model
 - **Skills** — reusable workflow templates as `SKILL.md` (auto-discovered across `.agents/skills/`, `.claude/skills/`, and `.x-code/skills/`), triggered via `/<skill-name>` or `activateSkill`
 - **Custom slash commands** — drop markdown into `~/.x-code/commands/` or project scope, invoke with `/<name>`
 - **Hooks** — 10 lifecycle event callbacks to intercept or rewrite agent behavior via shell commands
-- **Browser automation** — automatic one-shot local UI screenshots (`/browser check-off` disables them); `/browser on` additionally enables an interactive browser sub-agent
+- **Browser automation** — automatic one-shot local UI screenshots with layout, console, and network checks (`/browser check-off` disables them); `/browser on` or `--browser` additionally enables an interactive browser sub-agent that attaches to your already-open Chrome/Edge by default to reuse logins
 
 ### Terminal Experience
 
@@ -238,6 +238,7 @@ xc [options] [prompt]
 --trust, -t           Trust mode: skip ordinary tool confirmations, including peer-triggered work
 --print, -p           Non-interactive mode: print result and exit
 --plan                Start in plan mode (read-only; user approves before edits)
+--browser             Enable interactive Browser Use for this session (attaches to open Chrome/Edge by default)
 --name <name>         Name this interactive session and enable local peer messaging
 --continue, -c        Resume the most recent session (no picker)
 --resume, -r [id|name] Resume a session: picker, session ID, or fork name

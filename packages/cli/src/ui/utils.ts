@@ -117,6 +117,7 @@ export function getToolLabel(toolName: string): string {
   if (n === 'listdir' || n === 'ls') return 'ListDir'
   if (n === 'websearch') return 'WebSearch'
   if (n === 'webfetch') return 'WebFetch'
+  if (n === 'browservisualcheck') return 'VisualCheck'
   if (n === 'askuser') return 'AskUser'
   if (n === 'exitplanmode') return 'ExitPlanMode'
   if (n === 'task') return 'Task'
@@ -150,7 +151,7 @@ export function getToolInputPreview(toolName: string, input: Record<string, unkn
     return (input.pattern as string) || (input.query as string) || ''
   }
 
-  if (n === 'websearch' || n === 'webfetch') {
+  if (n === 'websearch' || n === 'webfetch' || n === 'browservisualcheck') {
     return (input.query as string) || (input.url as string) || ''
   }
 
@@ -333,6 +334,20 @@ export function getToolResultSummary(toolName: string, output: string | undefine
 
   if (n === 'webfetch') {
     return 'Fetched page'
+  }
+
+  if (n === 'browservisualcheck') {
+    const firstLine = output.split('\n')[0]?.trim() || 'Visual check captured'
+    const layoutLine = output.split('\n').find((line) => line.startsWith('Layout checks:'))
+    const hasConsoleError = !/Console errors:\n\(none reported\)/.test(output)
+    const hasNetworkError =
+      /Failed network requests:\n/.test(output) && !/Failed network requests:\n\(none reported\)/.test(output)
+    const flags = [
+      layoutLine ? layoutLine.replace(/^Layout checks:\s*/, 'layout: ') : '',
+      hasConsoleError ? 'console errors' : '0 console errors',
+      /Failed network requests:\n/.test(output) ? (hasNetworkError ? 'failed requests' : '0 failed requests') : '',
+    ].filter(Boolean)
+    return flags.length > 0 ? `${firstLine}\n${flags.join(' · ')}` : firstLine
   }
 
   if (n === 'shell' || n === 'bash') {

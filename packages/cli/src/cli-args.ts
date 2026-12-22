@@ -49,6 +49,11 @@ export async function parseCliArgs(args: string[] = hideBin(process.argv)) {
       // model to read-only exploration + a plan file until the user approves.
       describe: 'Start the session in plan mode (read-only exploration; user must approve before code edits)',
     })
+    .option('browser', {
+      type: 'boolean',
+      default: false,
+      describe: 'Enable interactive Browser Use for this session without changing saved config',
+    })
     .option('plugins', {
       type: 'boolean',
       default: true,

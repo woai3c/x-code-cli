@@ -89,10 +89,25 @@ export function resolveModelId(input?: string): string | null {
 // API keys are deliberately NOT stored here (env-var only, see header
 // comment).
 
+export type BrowserConnectionMode = 'attach' | 'auto' | 'extension' | 'managed' | 'isolated'
+
+export type BrowserChannel =
+  | 'chrome'
+  | 'chrome-beta'
+  | 'chrome-dev'
+  | 'chrome-canary'
+  | 'chromium'
+  | 'msedge'
+  | 'msedge-beta'
+  | 'msedge-dev'
+  | 'msedge-canary'
+  | 'firefox'
+  | 'webkit'
+
 /** Settings shared by the default-enabled one-shot visual check and the
  *  interactive `browser` sub-agent. `enabled` controls only the sub-agent;
- *  headless/channel/viewport settings apply to their shared lazily spawned
- *  @playwright/mcp browser process. */
+ *  connection mode, channel, headless, and viewport settings apply to their
+ *  shared lazily connected @playwright/mcp browser session. */
 export interface BrowserConfig {
   /** Enable the interactive browser sub-agent. One-shot local visual checks do
    *  not require this switch. */
@@ -100,20 +115,35 @@ export interface BrowserConfig {
   /** Enable automatic one-shot visual checks for local web UIs. Default true;
    *  independent from the interactive browser agent switch. */
   visualCheck?: boolean
-  /** Run headless (no visible window). Default: visible, so the user can watch
-   *  the agent drive the browser. */
+  /** How X-Code connects to the browser. Default `'attach'`: attach to the
+   *  user's already-running Chrome/Edge (via `remote-debugging://`) to reuse
+   *  signed-in state; interactive Browser Use guides setup instead of opening
+   *  a blank browser, while `browserVisualCheck` falls back to headless
+   *  isolated when no running browser is available.
+   *  - `'auto'`: attach if a running browser is ready, otherwise fall back to
+   *    `'managed'`.
+   *  - `'extension'`: connect via the Playwright Browser Extension.
+   *  - `'managed'`: launch a dedicated persistent profile per workspace.
+   *  - `'isolated'`: launch an ephemeral in-memory browser profile. */
+  mode?: BrowserConnectionMode
+  /** Explicit CDP endpoint (e.g. `http://127.0.0.1:9222`, `ws://...`, or
+   *  `remote-debugging://chrome`). Takes precedence over auto-probing. */
+  cdpEndpoint?: string
+  /** Browser profile directory name when using `mode: 'extension'` (for
+   *  example `'Default'` or `'Profile 1'`). */
+  profileDirName?: string
+  /** Run headless (no visible window) for managed/isolated launches. Default:
+   *  visible, so the user can watch the agent drive the browser. */
   headless?: boolean
-  /** Browser channel @playwright/mcp drives. Default 'chrome' — the user's
-   *  installed Google Chrome (no Chromium download). */
-  browser?: 'chrome' | 'chromium' | 'msedge' | 'firefox' | 'webkit'
-  /** Browser viewport size as "width,height" (px). Default '1280,800'. Caps
-   *  screenshot resolution — vision token cost scales with image dimensions, so
-   *  a smaller viewport means cheaper screenshots. Raise it only if a site needs
-   *  a wider layout to render correctly. */
+  /** Browser channel @playwright/mcp connects to or launches. Default 'chrome'. */
+  browser?: BrowserChannel
+  /** Browser viewport size as "width,height" (px). Default '1280,800' for
+   *  managed/isolated launches. Caps screenshot resolution — vision token cost
+   *  scales with image dimensions. */
   viewport?: string
   /** Additional coordinate-based browser controls. Unless explicitly false,
    *  the managed server launches with a stable visual-capability superset so a
-   *  later model switch does not require restarting Chrome and losing tabs.
+   *  later model switch does not require restarting the browser and losing tabs.
    *  The browser agent only receives those controls when an active or borrowed
    *  vision model can actually interpret screenshots. */
   vision?: boolean
@@ -123,14 +153,41 @@ export interface BrowserConfig {
   args?: string[]
 }
 
-const BROWSER_CHANNELS = new Set<NonNullable<BrowserConfig['browser']>>([
+const BROWSER_MODES = new Set<BrowserConnectionMode>(['attach', 'auto', 'extension', 'managed', 'isolated'])
+const BROWSER_CHANNELS = new Set<BrowserChannel>([
   'chrome',
+  'chrome-beta',
+  'chrome-dev',
+  'chrome-canary',
   'chromium',
   'msedge',
+  'msedge-beta',
+  'msedge-dev',
+  'msedge-canary',
   'firefox',
   'webkit',
 ])
 const BROWSER_VIEWPORT_RE = /^(\d{3,4})\s*[,x]\s*(\d{3,4})$/i
+const BROWSER_CDP_SCHEMES = new Set(['http:', 'https:', 'ws:', 'wss:', 'remote-debugging:', 'extension:'])
+
+function normalizeBrowserCdpEndpoint(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return undefined
+  try {
+    const parsed = new URL(trimmed)
+    return BROWSER_CDP_SCHEMES.has(parsed.protocol) ? trimmed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function normalizeBrowserProfileDirName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed || trimmed === '.' || trimmed === '..' || /[/\\\u0000-\u001f\u007f]/.test(trimmed)) return undefined
+  return trimmed
+}
 
 /** Sanitize hand-edited browser settings before constructing an MCP command.
  *  Invalid optional fields fall back to managed defaults; a command override
@@ -138,9 +195,15 @@ const BROWSER_VIEWPORT_RE = /^(\d{3,4})\s*[,x]\s*(\d{3,4})$/i
 export function resolveBrowserConfig(value: unknown): BrowserConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
   const raw = value as Record<string, unknown>
+  const mode =
+    typeof raw.mode === 'string' && BROWSER_MODES.has(raw.mode as BrowserConnectionMode)
+      ? (raw.mode as BrowserConnectionMode)
+      : undefined
+  const cdpEndpoint = normalizeBrowserCdpEndpoint(raw.cdpEndpoint)
+  const profileDirName = normalizeBrowserProfileDirName(raw.profileDirName)
   const browser =
-    typeof raw.browser === 'string' && BROWSER_CHANNELS.has(raw.browser as NonNullable<BrowserConfig['browser']>)
-      ? (raw.browser as NonNullable<BrowserConfig['browser']>)
+    typeof raw.browser === 'string' && BROWSER_CHANNELS.has(raw.browser as BrowserChannel)
+      ? (raw.browser as BrowserChannel)
       : undefined
   let viewport: string | undefined
   if (typeof raw.viewport === 'string') {
@@ -158,6 +221,9 @@ export function resolveBrowserConfig(value: unknown): BrowserConfig {
   return {
     ...(typeof raw.enabled === 'boolean' ? { enabled: raw.enabled } : {}),
     ...(typeof raw.visualCheck === 'boolean' ? { visualCheck: raw.visualCheck } : {}),
+    ...(mode ? { mode } : {}),
+    ...(cdpEndpoint ? { cdpEndpoint } : {}),
+    ...(profileDirName ? { profileDirName } : {}),
     ...(typeof raw.headless === 'boolean' ? { headless: raw.headless } : {}),
     ...(browser ? { browser } : {}),
     ...(viewport ? { viewport } : {}),

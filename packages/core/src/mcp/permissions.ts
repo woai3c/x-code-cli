@@ -34,10 +34,21 @@ interface StoreShape {
 export class McpPermissionStore {
   private persisted: Set<string> | null = null
   private session = new Set<string>()
+  private perCallOnly = new Set<string>()
 
   /** Pre-load the persisted file. Optional — checks lazy-load anyway. */
   async preload(): Promise<void> {
     await this.ensurePersistedLoaded()
+  }
+
+  /** Mark a tool as requiring per-call approval on "yes" (allow-once does not
+   *  promote to session-wide approval). Explicit "always" still persists. */
+  markPerCallOnly(callableName: string): void {
+    this.perCallOnly.add(callableName)
+  }
+
+  isPerCallOnly(callableName: string): boolean {
+    return this.perCallOnly.has(callableName)
   }
 
   /** Returns true iff the user has already approved this tool (either

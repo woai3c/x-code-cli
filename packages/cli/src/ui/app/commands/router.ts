@@ -28,7 +28,7 @@ interface SlashCommandHandlers {
   mcp: AsyncHandler
   plugin: AsyncHandler
   browser: AsyncHandler
-  doctor: (commandText: string) => void
+  doctor: (commandText: string) => void | Promise<void>
   update: AsyncHandler
 }
 
@@ -251,7 +251,7 @@ export async function routeSlashCommand(text: string, router: SlashCommandRouter
       return
 
     case 'doctor':
-      handlers.doctor(text)
+      await handlers.doctor(text)
       return
 
     case 'update':

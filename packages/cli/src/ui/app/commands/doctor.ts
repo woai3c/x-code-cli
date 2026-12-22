@@ -5,9 +5,14 @@
 // state, and knowledge file sizes. Modelled after Claude Code's /doctor
 // but scoped to what x-code-cli actually needs.
 import {
+  browserChannelLabel,
   getAvailableProviders,
+  getBrowserMcpStatus,
   getEnvVarName,
   getOpenAIAuthStatus,
+  inspectRemoteDebuggingUrl,
+  loadUserConfig,
+  probeRunningBrowser,
   resolveSubAgentModelSelection,
 } from '@x-code-cli/core'
 import type { AgentOptions } from '@x-code-cli/core'
@@ -26,7 +31,7 @@ const ALL_PROVIDERS = ['anthropic', 'openai', 'deepseek', 'google', 'alibaba', '
 export function createDoctorCommandHandler(deps: DoctorCommandDeps) {
   const { options, modelId, addInfoMessage, echoCommand } = deps
 
-  function handleDoctor(text: string): void {
+  async function handleDoctor(text: string): Promise<void> {
     echoCommand(text)
     const sections: string[] = []
 
@@ -167,6 +172,45 @@ export function createDoctorCommandHandler(deps: DoctorCommandDeps) {
         lines.push(`- Total: ${commands.length}`)
         for (const cmd of commands) {
           lines.push(`  • /${cmd.name} (${cmd.source}${cmd.pluginId ? `, plugin: ${cmd.pluginId}` : ''})`)
+        }
+      }
+      sections.push(lines.join('\n'))
+    }
+
+    // ── Browser ────────────────────────────────────────────────────────
+    {
+      const cfg = loadUserConfig().browser ?? {}
+      const interactiveOn = options.subAgentRegistry?.names().includes('browser') ?? false
+      const visualCheckOn = options.browserVisualCheckEnabled !== false
+      const mode = cfg.command ? 'custom' : cfg.cdpEndpoint ? 'attach (explicit CDP)' : (cfg.mode ?? 'attach')
+      const live = getBrowserMcpStatus()
+      const lines = ['**Browser**', '']
+      lines.push(`- Interactive:  ${interactiveOn ? 'ON' : 'OFF'} (\`/browser on|off\`)`)
+      lines.push(`- Visual check: ${visualCheckOn ? 'ON' : 'OFF'} (\`/browser check-on|check-off\`)`)
+      lines.push(`- Mode:         ${mode} (channel: ${cfg.browser ?? 'chrome'})`)
+      if (cfg.cdpEndpoint) lines.push(`- CDP endpoint: ${cfg.cdpEndpoint}`)
+      lines.push(
+        `- Session:      ${live.connected ? `✓ connected (${live.launchMode}${live.attachedChannel ? `: ${live.attachedChannel}` : ''}, ${live.toolCount ?? 0} tools)` : 'idle'}`,
+      )
+      if (
+        !cfg.command &&
+        !cfg.cdpEndpoint &&
+        (cfg.mode === undefined || cfg.mode === 'attach' || cfg.mode === 'auto')
+      ) {
+        const probe = await probeRunningBrowser({ preferredChannel: cfg.browser })
+        if (probe.detected) {
+          lines.push(
+            `- Open browser: ✓ ${browserChannelLabel(probe.detected.channel)} ready (DevToolsActivePort ${probe.detected.port})`,
+          )
+        } else if (probe.unsupportedChannel) {
+          lines.push(
+            `- Open browser: ⚠ "${probe.unsupportedChannel}" does not support CDP attach — use \`/browser mode managed\` or Chrome/Edge`,
+          )
+        } else {
+          const inspectUrl = inspectRemoteDebuggingUrl(cfg.browser)
+          lines.push(
+            `- Open browser: ✗ not detected (open \`${inspectUrl}\` and enable "Allow remote debugging for this browser instance", or run \`/browser mode managed\`)`,
+          )
         }
       }
       sections.push(lines.join('\n'))

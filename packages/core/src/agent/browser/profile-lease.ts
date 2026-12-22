@@ -29,7 +29,7 @@ function playwrightProfilesRoot(): string {
   return path.join(os.homedir(), '.cache', 'ms-playwright-mcp')
 }
 
-/** Mirror @playwright/mcp@0.0.79's default persistent-profile derivation.
+/** Mirror @playwright/mcp@0.0.88's default persistent-profile derivation.
  *  Keeping this next to PLAYWRIGHT_MCP_PACKAGE makes a future version bump
  *  review the path algorithm and the lease together. */
 export function managedBrowserProfileDirectory(

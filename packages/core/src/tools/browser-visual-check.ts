@@ -13,7 +13,7 @@ export const BROWSER_VISUAL_CHECK_TOOL_NAME = 'browserVisualCheck'
 
 export const browserVisualCheck = tool({
   description:
-    'Capture one current-viewport JPEG screenshot plus console errors from a localhost/loopback HTTP(S) URL in a temporary tab without disturbing existing tabs. Use the browser sub-agent instead when multi-step interaction is required.',
+    'Capture one current-viewport JPEG screenshot plus DOM layout checks, console errors, and failed network requests from a localhost/loopback HTTP(S) URL in a temporary tab without disturbing existing tabs. Use the browser sub-agent instead when multi-step interaction is required.',
   inputSchema: z.object({
     url: z.string().describe('Local app URL, for example http://localhost:3000/settings or http://127.0.0.1:5173.'),
     waitMs: z

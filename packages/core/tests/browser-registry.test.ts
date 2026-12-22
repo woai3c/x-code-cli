@@ -1,12 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getBrowserMcp, shutdownBrowserMcp } from '../src/agent/browser/registry.js'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 
-const { acquireBrowserProfileLeaseMock, connectOneServerMock, loadUserConfigMock } = vi.hoisted(() => ({
-  acquireBrowserProfileLeaseMock: vi.fn(),
-  connectOneServerMock: vi.fn(),
-  loadUserConfigMock: vi.fn(),
-}))
+import {
+  PLAYWRIGHT_MCP_VERSION,
+  getBrowserMcp,
+  getBrowserMcpStatus,
+  shutdownBrowserMcp,
+} from '../src/agent/browser/registry.js'
+
+const { acquireBrowserProfileLeaseMock, connectOneServerMock, loadUserConfigMock, probeRunningBrowserMock } =
+  vi.hoisted(() => ({
+    acquireBrowserProfileLeaseMock: vi.fn(),
+    connectOneServerMock: vi.fn(),
+    loadUserConfigMock: vi.fn(),
+    probeRunningBrowserMock: vi.fn(),
+  }))
 
 vi.mock('../src/config/index.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/config/index.js')>()
@@ -21,6 +32,24 @@ vi.mock('../src/mcp/registry.js', async (importOriginal) => {
 vi.mock('../src/agent/browser/profile-lease.js', () => ({
   acquireBrowserProfileLease: acquireBrowserProfileLeaseMock,
 }))
+
+vi.mock('../src/agent/browser/detect.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/agent/browser/detect.js')>()
+  return { ...actual, probeRunningBrowser: probeRunningBrowserMock }
+})
+
+function detectedChrome() {
+  return {
+    detected: {
+      channel: 'chrome' as const,
+      cdpEndpoint: 'remote-debugging://chrome',
+      userDataDir: '/mock/chrome',
+      port: 9222,
+      wsPath: '/devtools/browser/test',
+    },
+    staleChannels: [],
+  }
+}
 
 function connectionResult(options: { closedBeforeListener?: boolean; failed?: boolean; vision?: boolean } = {}) {
   const close = vi.fn(async () => undefined)
@@ -41,6 +70,9 @@ function connectionResult(options: { closedBeforeListener?: boolean; failed?: bo
   })
   const tools = [
     { name: 'browser_tabs', description: '', inputSchema: {} },
+    { name: 'browser_close', description: '', inputSchema: {} },
+    { name: 'browser_evaluate', description: '', inputSchema: {} },
+    { name: 'browser_file_upload', description: '', inputSchema: {} },
     { name: 'browser_take_screenshot', description: '', inputSchema: {} },
     { name: 'browser_run_code_unsafe', description: '', inputSchema: {} },
     ...(options.vision === false ? [] : [{ name: 'browser_mouse_click_xy', description: '', inputSchema: {} }]),
@@ -71,7 +103,7 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-describe('managed browser connection lifecycle', () => {
+describe('browser connection lifecycle', () => {
   let releaseProfile: ReturnType<typeof vi.fn>
 
   beforeEach(async () => {
@@ -79,7 +111,9 @@ describe('managed browser connection lifecycle', () => {
     connectOneServerMock.mockReset()
     loadUserConfigMock.mockReset()
     acquireBrowserProfileLeaseMock.mockReset()
+    probeRunningBrowserMock.mockReset()
     loadUserConfigMock.mockReturnValue({})
+    probeRunningBrowserMock.mockResolvedValue(detectedChrome())
     releaseProfile = vi.fn(async () => undefined)
     acquireBrowserProfileLeaseMock.mockResolvedValue({ release: releaseProfile })
   })
@@ -88,7 +122,79 @@ describe('managed browser connection lifecycle', () => {
     await shutdownBrowserMcp()
   })
 
-  it('reuses one stable vision-capable connection across callers', async () => {
+  it('defaults to attaching to an open browser, hides browser_close, skips profile lease, and marks sensitive tools per-call-only', async () => {
+    connectOneServerMock.mockResolvedValue(connectionResult().result)
+    const progress: string[] = []
+
+    const browser = await getBrowserMcp(undefined, {
+      purpose: 'interactive',
+      onProgress: (msg) => progress.push(msg),
+    })
+
+    expect(browser.ok).toBe(true)
+    expect(browser.launchMode).toBe('attached')
+    expect(browser.attachedChannel).toBe('chrome')
+    expect(browser.cdpEndpoint).toBe('remote-debugging://chrome')
+    expect(acquireBrowserProfileLeaseMock).not.toHaveBeenCalled()
+    expect(browser.registry.list().some((tool) => tool.rawName === 'browser_close')).toBe(false)
+    expect(browser.registry.list().some((tool) => tool.rawName === 'browser_run_code_unsafe')).toBe(false)
+    expect(browser.permissions.isPerCallOnly('browser__browser_evaluate')).toBe(true)
+    expect(browser.permissions.isPerCallOnly('browser__browser_file_upload')).toBe(true)
+    expect(await browser.permissions.isApproved('browser__browser_evaluate')).toBe(false)
+    expect(await browser.permissions.isApproved('browser__browser_tabs')).toBe(true)
+    expect(progress.some((msg) => /Google Chrome/.test(msg))).toBe(true)
+    expect(getBrowserMcpStatus()).toMatchObject({
+      connected: true,
+      launchMode: 'attached',
+      attachedChannel: 'chrome',
+    })
+  })
+
+  it('never silently opens a blank browser for interactive Browser Use when attach mode detects no open browser', async () => {
+    probeRunningBrowserMock.mockResolvedValue({ detected: null, staleChannels: ['chrome'] })
+
+    const browser = await getBrowserMcp(undefined, { purpose: 'interactive' })
+
+    expect(browser.ok).toBe(false)
+    expect(browser.error).toContain('chrome://inspect/#remote-debugging')
+    expect(browser.error).toContain('/browser mode managed')
+    expect(connectOneServerMock).not.toHaveBeenCalled()
+    expect(acquireBrowserProfileLeaseMock).not.toHaveBeenCalled()
+  })
+
+  it('falls back to headless isolated for visual-check when attach detects no open browser, and upgrades once Chrome becomes attachable', async () => {
+    probeRunningBrowserMock.mockResolvedValueOnce({ detected: null, staleChannels: [] })
+    const fallbackConn = connectionResult()
+    connectOneServerMock.mockResolvedValueOnce(fallbackConn.result)
+
+    const fallback = await getBrowserMcp(undefined, { purpose: 'visual-check' })
+    expect(fallback.ok).toBe(true)
+    expect(fallback.launchMode).toBe('isolated')
+    expect(fallback.fallbackFromAttach).toBe(true)
+    expect(acquireBrowserProfileLeaseMock).not.toHaveBeenCalled()
+    expect(connectOneServerMock.mock.calls[0]?.[1]).toMatchObject({
+      args: expect.arrayContaining(['--isolated', '--headless']),
+    })
+
+    // Interactive caller must NOT receive the isolated fallback while Chrome is still unavailable.
+    probeRunningBrowserMock.mockResolvedValueOnce({ detected: null, staleChannels: [] })
+    const interactiveBlocked = await getBrowserMcp(undefined, { purpose: 'interactive' })
+    expect(interactiveBlocked.ok).toBe(false)
+    expect(interactiveBlocked.error).toContain('chrome://inspect/#remote-debugging')
+
+    // Once remote debugging is enabled, the fallback is closed and replaced by the attached Chrome session.
+    probeRunningBrowserMock.mockResolvedValue(detectedChrome())
+    const attachedConn = connectionResult()
+    connectOneServerMock.mockResolvedValueOnce(attachedConn.result)
+
+    const upgraded = await getBrowserMcp(undefined, { purpose: 'interactive' })
+    expect(upgraded.ok).toBe(true)
+    expect(upgraded.launchMode).toBe('attached')
+    expect(fallbackConn.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('reuses one stable vision-capable managed connection across callers and holds its profile lease until shutdown', async () => {
+    loadUserConfigMock.mockReturnValue({ browser: { mode: 'managed' } })
     connectOneServerMock.mockResolvedValue(connectionResult().result)
 
     const first = await getBrowserMcp()
@@ -96,9 +202,15 @@ describe('managed browser connection lifecycle', () => {
 
     expect(first).toBe(second)
     expect(first.vision).toBe(true)
+    expect(first.launchMode).toBe('managed')
+    expect(first.registry.list().some((tool) => tool.rawName === 'browser_close')).toBe(true)
     expect(connectOneServerMock).toHaveBeenCalledTimes(1)
     expect(acquireBrowserProfileLeaseMock).toHaveBeenCalledTimes(1)
     expect(releaseProfile).not.toHaveBeenCalled()
+
+    await shutdownBrowserMcp()
+    expect(releaseProfile).toHaveBeenCalledTimes(1)
+    expect(getBrowserMcpStatus()).toEqual({ connected: false })
   })
 
   it('keeps raw Playwright code private while exposing fixed Page lifecycle helpers', async () => {
@@ -171,17 +283,8 @@ describe('managed browser connection lifecycle', () => {
     expect(browser.error).toContain('[REDACTED]')
   })
 
-  it('holds the default profile lease for the connection lifetime and releases it on shutdown', async () => {
-    connectOneServerMock.mockResolvedValue(connectionResult().result)
-
-    await expect(getBrowserMcp()).resolves.toMatchObject({ ok: true })
-    expect(releaseProfile).not.toHaveBeenCalled()
-
-    await shutdownBrowserMcp()
-    expect(releaseProfile).toHaveBeenCalledTimes(1)
-  })
-
   it('invalidates the cache and reconnects when the live browser connection drops', async () => {
+    loadUserConfigMock.mockReturnValue({ browser: { mode: 'managed' } })
     const firstConnection = connectionResult()
     const secondConnection = connectionResult()
     connectOneServerMock.mockResolvedValueOnce(firstConnection.result).mockResolvedValueOnce(secondConnection.result)
@@ -198,6 +301,7 @@ describe('managed browser connection lifecycle', () => {
   })
 
   it('does not cache a connection that closed before the lifecycle listener attached', async () => {
+    loadUserConfigMock.mockReturnValue({ browser: { mode: 'managed' } })
     const staleConnection = connectionResult({ closedBeforeListener: true })
     const freshConnection = connectionResult()
     connectOneServerMock.mockResolvedValueOnce(staleConnection.result).mockResolvedValueOnce(freshConnection.result)
@@ -213,7 +317,8 @@ describe('managed browser connection lifecycle', () => {
     expect(acquireBrowserProfileLeaseMock).toHaveBeenCalledTimes(2)
   })
 
-  it('fails before spawning when another xc process owns the persistent profile', async () => {
+  it('fails before spawning when another xc process owns the persistent profile in managed mode', async () => {
+    loadUserConfigMock.mockReturnValue({ browser: { mode: 'managed' } })
     acquireBrowserProfileLeaseMock.mockRejectedValueOnce(new Error('managed browser profile is already in use'))
 
     await expect(getBrowserMcp()).resolves.toMatchObject({
@@ -227,7 +332,7 @@ describe('managed browser connection lifecycle', () => {
     loadUserConfigMock.mockReturnValue({ browser: { command: 'custom-browser-mcp', args: ['--stdio'] } })
     connectOneServerMock.mockResolvedValue(connectionResult().result)
 
-    await expect(getBrowserMcp()).resolves.toMatchObject({ ok: true })
+    await expect(getBrowserMcp()).resolves.toMatchObject({ ok: true, launchMode: 'custom' })
     expect(acquireBrowserProfileLeaseMock).not.toHaveBeenCalled()
     expect(connectOneServerMock.mock.calls[0]?.[1]).toMatchObject({
       command: 'custom-browser-mcp',
@@ -236,16 +341,20 @@ describe('managed browser connection lifecycle', () => {
   })
 
   it('aborts a cold start when its last caller is cancelled and permits a clean retry', async () => {
+    loadUserConfigMock.mockReturnValue({ browser: { mode: 'managed' } })
     let startupSignal: AbortSignal | undefined
+    const enteredConnect = deferred<void>()
     connectOneServerMock.mockImplementationOnce(
       (_name, _config, _oauth, _hooks, signal: AbortSignal | undefined) =>
         new Promise((resolve) => {
           startupSignal = signal
+          enteredConnect.resolve()
           signal?.addEventListener('abort', () => resolve(connectionResult({ failed: true }).result), { once: true })
         }),
     )
     const caller = new AbortController()
     const pending = getBrowserMcp(caller.signal)
+    await enteredConnect.promise
 
     caller.abort(new DOMException('cancelled by test', 'AbortError'))
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
@@ -257,11 +366,17 @@ describe('managed browser connection lifecycle', () => {
   })
 
   it('closes a connection that finishes after shutdown instead of caching it', async () => {
+    loadUserConfigMock.mockReturnValue({ browser: { mode: 'managed' } })
     const late = deferred<ReturnType<typeof connectionResult>['result']>()
+    const enteredConnect = deferred<void>()
     const firstConnection = connectionResult()
-    connectOneServerMock.mockReturnValueOnce(late.promise)
+    connectOneServerMock.mockImplementationOnce(() => {
+      enteredConnect.resolve()
+      return late.promise
+    })
 
     const pending = getBrowserMcp()
+    await enteredConnect.promise
     const closing = shutdownBrowserMcp()
     late.resolve(firstConnection.result)
 
@@ -271,6 +386,43 @@ describe('managed browser connection lifecycle', () => {
 
     connectOneServerMock.mockResolvedValueOnce(connectionResult().result)
     await expect(getBrowserMcp()).resolves.toMatchObject({ ok: true })
-    expect(connectOneServerMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries via npx when a cached @playwright/mcp CLI launch fails', async () => {
+    const fakeCache = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-pw-fallback-'))
+    const prevCache = process.env.npm_config_cache
+    process.env.npm_config_cache = fakeCache
+    try {
+      const npxRoot = path.join(fakeCache, '_npx', 'cached', 'node_modules')
+      await fs.mkdir(path.join(npxRoot, '@playwright', 'mcp'), { recursive: true })
+      await fs.mkdir(path.join(npxRoot, 'playwright-core'), { recursive: true })
+      await fs.writeFile(
+        path.join(npxRoot, '@playwright', 'mcp', 'package.json'),
+        JSON.stringify({ name: '@playwright/mcp', version: PLAYWRIGHT_MCP_VERSION }),
+      )
+      await fs.writeFile(path.join(npxRoot, '@playwright', 'mcp', 'cli.js'), '')
+      await fs.writeFile(
+        path.join(npxRoot, 'playwright-core', 'package.json'),
+        JSON.stringify({ name: 'playwright-core' }),
+      )
+
+      const failedCached = connectionResult({ failed: true })
+      const npxSuccess = connectionResult()
+      connectOneServerMock.mockResolvedValueOnce(failedCached.result).mockResolvedValueOnce(npxSuccess.result)
+
+      const browser = await getBrowserMcp()
+
+      expect(browser.ok).toBe(true)
+      expect(failedCached.close).toHaveBeenCalledTimes(1)
+      expect(connectOneServerMock).toHaveBeenCalledTimes(2)
+      expect(connectOneServerMock.mock.calls[0]?.[1]).toMatchObject({ command: process.execPath })
+      expect(connectOneServerMock.mock.calls[1]?.[1]).toMatchObject({
+        args: expect.arrayContaining(['--prefer-offline', '-y', `@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}`]),
+      })
+    } finally {
+      if (prevCache === undefined) delete process.env.npm_config_cache
+      else process.env.npm_config_cache = prevCache
+      await fs.rm(fakeCache, { recursive: true, force: true })
+    }
   })
 })

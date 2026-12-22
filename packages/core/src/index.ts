@@ -79,7 +79,14 @@ export {
   revokeOpenAIChatGPTCredentials,
 } from './auth/openai-chatgpt/oauth.js'
 export type { OpenAIAuthContext, OpenAIAuthStatus, OpenAIChatGPTCredentials } from './auth/openai-chatgpt/types.js'
-export type { MemoryConfig, MemoryReasoningMode, PeerMessagingConfig } from './config/index.js'
+export type {
+  BrowserChannel,
+  BrowserConfig,
+  BrowserConnectionMode,
+  MemoryConfig,
+  MemoryReasoningMode,
+  PeerMessagingConfig,
+} from './config/index.js'
 
 // Provider Registry
 export { createModelRegistry } from './providers/registry.js'
@@ -275,8 +282,17 @@ export type {
 // Sub-agents
 export { createSubAgentRegistry, createBuiltInRegistry, SubAgentRegistry } from './agent/sub-agents/index.js'
 export type { SubAgentDefinition, SubAgentEvent } from './agent/sub-agents/index.js'
-// Managed browser — private MCP lifecycle (gracefulShutdown closes the browser).
-export { shutdownBrowserMcp } from './agent/browser/registry.js'
+// Managed browser — private MCP lifecycle, attach detection, and diagnostics.
+export { getBrowserMcpStatus, shutdownBrowserMcp } from './agent/browser/registry.js'
+export type { BrowserLaunchMode, BrowserMcpStatus } from './agent/browser/registry.js'
+export {
+  browserChannelLabel,
+  formatAttachSetupHint,
+  inspectRemoteDebuggingUrl,
+  probeRunningBrowser,
+} from './agent/browser/detect.js'
+export type { AttachableBrowserChannel, BrowserProbeResult, DetectedBrowser } from './agent/browser/detect.js'
+export { sanitizeBrowserDiagnostic } from './agent/browser/diagnostics.js'
 
 // File-based slash commands (plugin-contributed `commands/*.md`).
 export { CommandRegistry, createCommandRegistry, loadPluginCommands, expandCommandBody } from './commands/index.js'

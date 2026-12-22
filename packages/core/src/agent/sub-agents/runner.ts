@@ -16,6 +16,7 @@ import { getOpenAIChatGPTModelCatalogState, getProviderModels } from '../../prov
 import type { ShellSessionController } from '../../tools/shell-session/types.js'
 import type { AgentCallbacks, AgentOptions, ExecutionAuthority, TokenUsage } from '../../types/index.js'
 import { debugLog, errorMessage, isAbortError } from '../../utils/index.js'
+import { sanitizeBrowserDiagnostic } from '../browser/diagnostics.js'
 import { withBrowserOperation } from '../browser/operation-lock.js'
 import { type BrowserMcp, PLAYWRIGHT_MCP_PACKAGE, getBrowserMcp } from '../browser/registry.js'
 import { markExpectedCacheMiss } from '../cache-stats.js'
@@ -25,7 +26,12 @@ import type { LoopState } from '../loop-state.js'
 import { appendUsage } from '../session/session-store.js'
 import { buildSubAgentSystemPrompt } from '../system-prompt.js'
 import { accumulateChildUsage } from '../usage.js'
-import { BROWSER_TREE_ONLY_NOTE, BROWSER_VISION_ADDENDUM, BROWSER_VISION_CAPTION_ADDENDUM } from './built-in.js'
+import {
+  BROWSER_ATTACHED_NOTE,
+  BROWSER_TREE_ONLY_NOTE,
+  BROWSER_VISION_ADDENDUM,
+  BROWSER_VISION_CAPTION_ADDENDUM,
+} from './built-in.js'
 import type { SubAgentRegistry } from './registry.js'
 import type { SubAgentDefinition } from './types.js'
 
@@ -336,8 +342,12 @@ async function runSubAgentUnlocked(
   let browserMcp: BrowserMcp | undefined
   let browserVision = false
   if (agentDef.name === 'browser') {
+    callbacks.onToolProgress(toolCallId, 'Connecting to browser...')
     try {
-      browserMcp = await getBrowserMcp(parentOptions.abortSignal)
+      browserMcp = await getBrowserMcp(parentOptions.abortSignal, {
+        purpose: 'interactive',
+        onProgress: (message) => callbacks.onToolProgress(toolCallId, message),
+      })
     } catch (err) {
       if (isAbortError(err, parentOptions.abortSignal)) {
         return {
@@ -393,14 +403,19 @@ async function runSubAgentUnlocked(
   // guidance. Native tool-result providers and Chat Completions providers
   // that reattach media as a following user message both expose the raw image;
   // only an unsupported transport needs the caption-mode addendum.
+  const browserAttachedSuffix =
+    agentDef.name === 'browser' && (browserMcp?.launchMode === 'attached' || browserMcp?.launchMode === 'extension')
+      ? BROWSER_ATTACHED_NOTE
+      : ''
   const browserPromptSuffix =
     agentDef.name !== 'browser'
       ? ''
-      : !browserVision
-        ? BROWSER_TREE_ONLY_NOTE
-        : capabilitiesOf(subModelId).toolImageTransport !== 'unsupported'
-          ? BROWSER_VISION_ADDENDUM
-          : BROWSER_VISION_CAPTION_ADDENDUM
+      : browserAttachedSuffix +
+        (!browserVision
+          ? BROWSER_TREE_ONLY_NOTE
+          : capabilitiesOf(subModelId).toolImageTransport !== 'unsupported'
+            ? BROWSER_VISION_ADDENDUM
+            : BROWSER_VISION_CAPTION_ADDENDUM)
   const taskTokens = new Set(tokenizeMemoryText(prompt))
   const recalledMemory = activeMemoryRecallAttachments(parentState)
     .flatMap((attachment) => attachment.topics)
@@ -472,7 +487,9 @@ async function runSubAgentUnlocked(
         subInput,
       })
       // Also forward to parent's onToolProgress so the live indicator updates
-      callbacks.onToolProgress(toolCallId, `${subToolName}: ${previewInput(subInput)}`)
+      const subLabel = formatSubToolName(subToolName)
+      const subPreview = previewInput(subToolName, subInput)
+      callbacks.onToolProgress(toolCallId, subPreview ? `${subLabel}: ${subPreview}` : subLabel)
     },
     onToolProgress: (_subToolCallId, message) => {
       callbacks.onToolProgress(toolCallId, message)
@@ -706,7 +723,49 @@ function countToolCalls(messages: LoopState['messages']): number {
   return count
 }
 
-function previewInput(input: Record<string, unknown>): string {
+function formatSubToolName(toolName: string): string {
+  if (toolName.startsWith('browser__browser_')) return `browser:${toolName.slice('browser__browser_'.length)}`
+  if (toolName.startsWith('browser__')) return `browser:${toolName.slice('browser__'.length)}`
+  return toolName
+}
+
+function previewInput(toolName: string, input: Record<string, unknown>): string {
+  const isBrowser = toolName.startsWith('browser__') || toolName.startsWith('browser_')
+  if (isBrowser) {
+    const op = toolName.replace(/^browser__(?:browser_)?/, '').replace(/^browser_/, '')
+    if (typeof input.url === 'string' && input.url.trim()) {
+      return sanitizeBrowserDiagnostic(input.url, 80, '')
+    }
+    const ref =
+      typeof input.target === 'string' && input.target.trim()
+        ? input.target.trim()
+        : typeof input.ref === 'string' && input.ref.trim()
+          ? input.ref.trim()
+          : ''
+    if (op === 'type' || op === 'fill_form') {
+      const element = typeof input.element === 'string' ? input.element.trim() : ''
+      const refTag = ref ? `[${ref}]` : ''
+      const fieldCount = Array.isArray(input.fields) ? `${input.fields.length} field(s)` : ''
+      const label = [element, refTag, fieldCount].filter(Boolean).join(' ')
+      return label.length > 80 ? label.slice(0, 77) + '...' : label
+    }
+    if (typeof input.element === 'string' && input.element.trim()) {
+      const refTag = ref ? ` [${ref}]` : ''
+      const combined = `${input.element.trim()}${refTag}`
+      return combined.length > 80 ? combined.slice(0, 77) + '...' : combined
+    }
+    if (typeof input.action === 'string' && input.action.trim()) {
+      const idx = typeof input.index === 'number' ? ` #${input.index}` : ''
+      return `${input.action.trim()}${idx}`
+    }
+    if (typeof input.x === 'number' && typeof input.y === 'number') {
+      return `(${Math.round(input.x)}, ${Math.round(input.y)})`
+    }
+    if (ref) return `[${ref}]`
+    if (typeof input.key === 'string' && input.key.trim()) return input.key.trim()
+    return ''
+  }
+
   const val =
     (input.filePath as string) ??
     (input.command as string) ??
@@ -718,9 +777,13 @@ function previewInput(input: Record<string, unknown>): string {
 }
 
 function browserUnavailableMessage(error: string | undefined): string {
+  if (error && (error.includes('inspect/#remote-debugging') || error.includes('/browser mode'))) {
+    return `[browser agent unavailable: ${error}]`
+  }
   return (
     `[browser agent unavailable: ${error ?? 'could not start the browser'}.\n` +
-    'Set "browser": { "enabled": true } in ~/.x-code/config.json, ensure Node can run ' +
-    `\`npx -y ${PLAYWRIGHT_MCP_PACKAGE}\`, and that Google Chrome (or the configured browser) is installed.]`
+    'Ensure Node can run ' +
+    `\`npx -y ${PLAYWRIGHT_MCP_PACKAGE}\`, and either enable remote debugging in Chrome/Edge ` +
+    '(chrome://inspect/#remote-debugging) or switch to `/browser mode managed`.]'
   )
 }

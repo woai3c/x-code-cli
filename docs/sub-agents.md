@@ -54,40 +54,63 @@ task(subagent_type="explore", description="find all callers of formatDate",
 
 轻量视觉检查与它相互独立：主 agent 默认就能使用 `browserVisualCheck` 检查本地网页，不需要 `/browser on`。
 
-**启用交互式 Browser Use**（二选一）：
+**启用交互式 Browser Use**（任选其一）：
 
 - 运行中：`/browser on`（热生效，无需重启；`/browser off` 只关闭交互式 Browser Use）
+- 命令行一次性启用：`xc --browser`（仅本次会话生效，不改写持久化配置）
 - 配置：`~/.x-code/config.json` 里 `"browser": { "enabled": true }`
 
-本地视觉检查默认开启，可用 `/browser check-on` / `/browser check-off` 独立切换，也可以配置 `"browser": { "visualCheck": false }`。关闭 Browser Use 时，如果视觉检查仍开启，共用的浏览器会继续保留。
+本地视觉检查默认开启，可用 `/browser check-on` / `/browser check-off` 独立切换，也可以配置 `"browser": { "visualCheck": false }`。
 
-**前置条件**：本机装了 Node 与 Chrome；不需要安装 Chrome 插件。首次调用会通过已固定并验证版本的 `@playwright/mcp` 拉起独立浏览器（几十秒）。可选配置：
+**默认复用你已打开的浏览器（免重新登录）**：
+
+X-Code 默认采用 `mode: "attach"`，优先附着到你日常已经打开的 Chrome / Edge 实例，直接复用现有的 Cookie、SSO、2FA 登录状态与标签页，**不会在未开启远程调试时偷偷新开一个空白浏览器**。
+
+1. 在日常 Chrome 打开 `chrome://inspect/#remote-debugging`（Edge 为 `edge://inspect/#remote-debugging`），勾选 **Allow remote debugging for this browser instance**。
+2. 首次附着时，浏览器窗口会弹出一次允许远程调试确认框，点击允许即可。
+3. 退出 CLI 或执行 `/browser close` 时，只会断开 CDP 连接，**绝不会关闭你的真实浏览器或已有标签页**；`browser` 子 agent 也不会关闭你原有的标签页。
+
+如果交互式任务遇到未开启远程调试的情况，X-Code 会直接给出一步开启指引，不会悄悄拉起空白浏览器；而只测 `localhost` 的 `browserVisualCheck` 在未检测到可附着浏览器时，会自动降级到无头临时隔离实例（`--isolated --headless`），不打断本地前端开发。
+
+**常用 `/browser` 子命令**：
+
+- `/browser` 或 `/browser status`：查看开启状态、连接模式、实时会话及本机可附着浏览器探测结果（`/doctor` 也会同步诊断）
+- `/browser mode <attach|auto|extension|managed|isolated>`：切换连接模式
+  - `attach`（默认）：优先附着已打开的 Chrome/Edge；交互式任务找不到时提示开启，不新开空白浏览器；`browserVisualCheck` 自动降级无头隔离实例
+  - `auto`：优先附着已打开的浏览器；找不到时回退到独立托管浏览器
+  - `extension`：通过 Playwright 官方浏览器扩展附着（支持 Tab Group 隔离）
+  - `managed`：启动独立的按 workspace 持久化托管 profile（保留自身登录态，同 workspace 多 `xc` 进程由 profile 锁互斥）
+  - `isolated`：每次启动内存临时隔离实例，不落盘
+- `/browser attach <auto|chrome|msedge|http://127.0.0.1:9222>`：切换自动探测、指定浏览器渠道，或直连显式 CDP 地址（如手动 `--remote-debugging-port`、Electron 应用或 SSH 转发端口）
+- `/browser headless <on|off>`：切换 `managed` / `isolated` 模式的无头开关
+- `/browser close`：断开当前附着连接或关闭托管浏览器
+
+**前置条件**：本机装了 Node 与 Chrome/Edge；默认 `attach` 模式无需安装浏览器扩展。首次连接会通过固定并验证版本的 `@playwright/mcp` 启动代理进程（自动启用 `--no-webmcp` 与 URL 敏感参数脱敏）。可选配置：
 
 ```json
 {
   "browser": {
     "enabled": true,
     "visualCheck": true,
-    "headless": false,
+    "mode": "attach",
     "browser": "chrome",
+    "headless": false,
     "viewport": "1280,800",
     "vision": true
   }
 }
 ```
 
-> `headless` 默认 `false`（可见窗口，方便观察）；`browser` 默认 `chrome`（用系统 Chrome），也可填 `chromium` / `msedge` / `firefox` / `webkit`。`vision` 控制额外的坐标操作能力，截图本身不受它影响。
-
-`browser: "chrome"` 只表示选择本机 Chrome 可执行文件，并不是连接你日常打开的 Chrome profile。Playwright 会启动独立的托管 profile；同一 workspace 下它自己的 cookies / localStorage 可以跨运行保留，但不会读取普通 Chrome 窗口的 tabs 或 cookies，也不需要插件。同一 workspace 同时运行两个 `xc` 时，只允许先启动浏览器的一方占用这个 profile；另一方会在启动 Chrome 前提示关闭已有会话，不会自动切换成丢失登录态的临时 profile。进程异常退出留下的 X-Code 占用锁会自动回收，Chrome 自身的 profile 锁仍作为最终兜底。
+> `browser` 默认 `chrome`，在 `attach` 模式下支持自动探测 `chrome` / `chrome-beta` / `chrome-dev` / `chrome-canary` / `msedge` 等渠道；`managed` / `isolated` 还支持 `chromium` / `firefox` / `webkit`。需要显式连接端口时可配 `"cdpEndpoint": "http://127.0.0.1:9222"`；`extension` 模式可配 `"profileDirName": "Default"`。`vision` 控制额外的坐标操作能力，截图本身不受它影响。
 
 系统 prompt 会让模型在两条路径中选择：
 
-- 修改网页视觉效果后，默认可用的 `browserVisualCheck` 会在临时 tab 中打开本地 `localhost` 页面，只返回一张当前视口截图和简短的 console error 摘要。截图前后都会校验最终地址，外部重定向会被拒绝；随后按 Playwright 的稳定 Page 身份关闭本次临时 tab，并通过 MCP tab API 恢复原 tab。若关闭或恢复失败，结果会明确警告，不会静默声称清理成功。导航产生的无障碍树不会进入模型上下文；模型看完后，图片会在下一轮替换成短占位文本，避免重复计费。连续三次未修改代码的视觉检查会被熔断，修改文件后自动恢复。截图原始 base64 不会写入会话记录 `~/.x-code/projects/<project-key>/sessions/*.jsonl`；MCP 偶尔保存的文件只进入当前系统临时目录，由操作系统或缓存清理软件管理。
-- 需要点击、输入、登录或多步操作时，才需要先开启 `/browser on`，再委派给 `browser` 子 agent。
+- 修改网页视觉效果后，默认可用的 `browserVisualCheck` 会在临时 tab 中打开本地 `localhost` 页面，返回一张当前视口截图、确定性 DOM 布局异常检查（横向溢出、坏图、空屏）、console error 摘要以及失败网络请求（4xx/5xx/FAILED）摘要。截图前后都会校验最终地址，外部重定向会被拒绝；随后按 Playwright 的稳定 Page 身份关闭本次临时 tab，并通过 MCP tab API 恢复原 tab。若关闭或恢复失败，结果会明确警告，不会静默声称清理成功。导航产生的无障碍树不会进入模型上下文；模型看完后，图片会在下一轮替换成短占位文本，避免重复计费。连续三次未修改代码的视觉检查会被熔断，修改文件后自动恢复。截图原始 base64 不会写入会话记录 `~/.x-code/projects/<project-key>/sessions/*.jsonl`；MCP 偶尔保存的文件只进入当前系统临时目录，由操作系统或缓存清理软件管理。
+- 需要点击、输入、登录或多步操作时，开启 `/browser on`（或 `xc --browser`）后委派给 `browser` 子 agent。历史动作中重复的页面快照会被自动手术式折叠（仅保留最新一份完整快照，旧轮次仍保留 URL、结果与错误摘要），避免长任务 Token 膨胀。遇到登录墙、2FA、CAPTCHA 或高危提交时，`browser` 子 agent 可通过 `askUser` 原地暂停等待你在浏览器中完成操作后无缝继续，无需丢弃上下文重来。
 
 这是模型决策，不是每次 build 后必触发的确定性 hook，因此模型可能跳过。需要强校验时可以显式要求「做一次视觉检查」。
 
-**隔离设计**：完整的浏览器工具（navigate / snapshot / click …）仍只注入给 `browser` 子 agent 的私有上下文；主 loop 只加载一个很小的 `browserVisualCheck` 窄接口。两条路径复用同一个有状态浏览器进程，并按完整浏览器任务串行执行，避免共享的“当前 tab”互相干扰；退出 CLI，或两项功能都关闭时才退出。若你手动关掉浏览器，下次任务会自动重连。视觉检查截图会发送给当前视觉模型；当前模型不支持图片时，会在进度和工具结果中提示后发送给已配置的视觉描述模型，再把简短检查结果交给当前模型。截图、网页内容和 console 输出始终按不可信数据处理，不会被当作指令；console 和浏览器启动诊断中的常见密钥及终端控制序列会先清理。
+**隔离与安全设计**：完整的浏览器工具（navigate / snapshot / click …）仍只注入给 `browser` 子 agent 的私有上下文；主 loop 只加载一个很小的 `browserVisualCheck` 窄接口。两条路径复用同一个有状态浏览器连接，并按完整浏览器任务串行执行，避免共享的“当前 tab”互相干扰；退出 CLI，或两项功能都关闭时才断开/退出。附着模式下会隐藏 `browser_close`，`browser_evaluate` 与 `browser_file_upload` 保持按次人工确认（点“允许一次”不会放行整场会话），并禁用页面 WebMCP 注入（`--no-webmcp`）。截图、网页内容、console 与网络输出始终按不可信数据处理，常见密钥及终端控制序列会先清理。
 
 `localhost` 限制只约束顶层页面及其最终跳转，并不是网络沙箱；本地页面仍可按自身代码加载 CDN、接口或其他外部资源。需要验证完全离线的页面时，应由应用或测试环境自行阻断网络。
 

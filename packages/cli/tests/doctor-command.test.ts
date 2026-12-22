@@ -14,6 +14,20 @@ import type { AgentOptions } from '@x-code-cli/core'
 
 import { createDoctorCommandHandler } from '../src/ui/app/commands/doctor.js'
 
+const browserMocks = vi.hoisted(() => ({
+  getBrowserMcpStatus: vi.fn(),
+  probeRunningBrowser: vi.fn(),
+}))
+
+vi.mock('@x-code-cli/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@x-code-cli/core')>()
+  return {
+    ...actual,
+    getBrowserMcpStatus: browserMocks.getBrowserMcpStatus,
+    probeRunningBrowser: browserMocks.probeRunningBrowser,
+  }
+})
+
 const PROVIDER_ENV_KEYS = [
   'ANTHROPIC_API_KEY',
   'OPENAI_API_KEY',
@@ -40,6 +54,19 @@ describe('/doctor command handler', () => {
     testHome = await fs.mkdtemp(path.join(os.tmpdir(), 'xc-doctor-home-'))
     process.env.X_CODE_HOME = testHome
     resetOpenAIAuthContextForTesting()
+    browserMocks.getBrowserMcpStatus.mockReset()
+    browserMocks.getBrowserMcpStatus.mockReturnValue({ connected: false })
+    browserMocks.probeRunningBrowser.mockReset()
+    browserMocks.probeRunningBrowser.mockResolvedValue({
+      detected: {
+        channel: 'chrome',
+        cdpEndpoint: 'remote-debugging://chrome',
+        userDataDir: '/mock/chrome',
+        port: 9222,
+        wsPath: '/devtools/browser/test',
+      },
+      staleChannels: [],
+    })
   })
 
   afterEach(async () => {
@@ -99,7 +126,7 @@ describe('/doctor command handler', () => {
       } as unknown as AgentOptions,
     })
 
-    handleDoctor('/doctor')
+    await handleDoctor('/doctor')
 
     expect(echoed).toEqual(['/doctor'])
     expect(infoMessages).toHaveLength(1)
@@ -121,5 +148,8 @@ describe('/doctor command handler', () => {
     expect(report).toContain('• explore (built-in) — inherit (anthropic:claude-sonnet-5-5)')
     expect(report).toContain('- Total: 2 (1 enabled, 1 disabled)')
     expect(report).toContain('• /deploy (plugin, plugin: a@official)')
+    expect(report).toContain('**Browser**')
+    expect(report).toContain('- Mode:         attach (channel: chrome)')
+    expect(report).toContain('- Open browser: ✓ Google Chrome ready (DevToolsActivePort 9222)')
   })
 })

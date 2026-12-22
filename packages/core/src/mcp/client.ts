@@ -61,6 +61,62 @@ export interface ConnectInfo {
   resourceCount: number
 }
 
+const PROXY_ENV_KEYS = [
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'all_proxy',
+  'no_proxy',
+] as const
+
+const LOOPBACK_NO_PROXY_HOSTS = ['localhost', '127.0.0.1', '::1'] as const
+
+function mergeLoopbackNoProxy(existing: string): string {
+  const entries = existing
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+  const seen = new Set(entries.map((entry) => entry.toLowerCase()))
+  for (const host of LOOPBACK_NO_PROXY_HOSTS) {
+    if (!seen.has(host)) {
+      entries.push(host)
+      seen.add(host)
+    }
+  }
+  return entries.join(',')
+}
+
+/** Inherit terminal proxy variables for stdio MCP servers (which the MCP SDK's
+ *  getDefaultEnvironment strips by default), while ensuring loopback hosts
+ *  always bypass the proxy and explicit server-config env values still win. */
+export function buildStdioServerEnv(
+  configEnv: Record<string, string> | undefined,
+  sourceEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> | undefined {
+  const inherited: Record<string, string> = {}
+  let hasProxy = false
+
+  for (const key of PROXY_ENV_KEYS) {
+    const val = sourceEnv[key]?.trim()
+    if (!val || val.startsWith('()')) continue
+    inherited[key] = val
+    if (key.toLowerCase() !== 'no_proxy') hasProxy = true
+  }
+
+  if (hasProxy) {
+    const baseNoProxy = inherited.NO_PROXY ?? inherited.no_proxy ?? ''
+    const mergedNoProxy = mergeLoopbackNoProxy(baseNoProxy)
+    if (!configEnv?.NO_PROXY) inherited.NO_PROXY = mergedNoProxy
+    if (!configEnv?.no_proxy) inherited.no_proxy = mergedNoProxy
+  }
+
+  if (!configEnv && Object.keys(inherited).length === 0) return undefined
+  return { ...inherited, ...configEnv }
+}
+
 export class McpClient {
   /** SDK client. Only present after a successful connect. */
   private client: Client | null = null
@@ -108,7 +164,7 @@ export class McpClient {
     const timer = setTimeout(() => ctrl.abort(), timeout)
     const signal = abortSignal ? AbortSignal.any([ctrl.signal, abortSignal]) : ctrl.signal
     try {
-      await this.client.connect(this.transport, { signal })
+      await this.client.connect(this.transport, { signal, timeout })
     } catch (err) {
       // UnauthorizedError is the expected throw during an OAuth flow:
       // the SDK has called redirectToAuthorization and now wants the
@@ -130,9 +186,10 @@ export class McpClient {
     // can offer one without the other — and we tolerate either listing
     // throwing (some servers reject `listResources` if they have none).
     try {
-      const discoverySignal = AbortSignal.timeout(Math.min(timeout, DISCOVERY_TIMEOUT_MS))
+      const discoveryTimeout = Math.min(timeout, DISCOVERY_TIMEOUT_MS)
+      const discoverySignal = AbortSignal.timeout(discoveryTimeout)
       const signal = abortSignal ? AbortSignal.any([discoverySignal, abortSignal]) : discoverySignal
-      const tools = await this.client.listTools(undefined, { signal })
+      const tools = await this.client.listTools(undefined, { signal, timeout: discoveryTimeout })
       let schemaBytes = 0
       this.cachedTools = []
       for (const t of (tools.tools ?? []).slice(0, MAX_DISCOVERED_TOOLS)) {
@@ -167,9 +224,10 @@ export class McpClient {
     }
 
     try {
-      const discoverySignal = AbortSignal.timeout(Math.min(timeout, DISCOVERY_TIMEOUT_MS))
+      const discoveryTimeout = Math.min(timeout, DISCOVERY_TIMEOUT_MS)
+      const discoverySignal = AbortSignal.timeout(discoveryTimeout)
       const signal = abortSignal ? AbortSignal.any([discoverySignal, abortSignal]) : discoverySignal
-      const resources = await this.client.listResources(undefined, { signal })
+      const resources = await this.client.listResources(undefined, { signal, timeout: discoveryTimeout })
       this.cachedResources = (resources.resources ?? [])
         .slice(0, MAX_DISCOVERED_RESOURCES)
         .filter((r) => typeof r.uri === 'string' && r.uri.length > 0 && r.uri.length <= 8192)
@@ -317,10 +375,11 @@ export class McpClient {
 
   async callTool(name: string, args: unknown, signal?: AbortSignal): Promise<McpCallResult> {
     if (!this.client) throw new Error(`MCP server "${this.serverName}" is not connected`)
+    const requestOptions = this.config.timeout ? { signal, timeout: this.config.timeout } : { signal }
     const result = await this.client.callTool(
       { name, arguments: args as Record<string, unknown> | undefined },
       undefined,
-      { signal },
+      requestOptions,
     )
     return flattenCallResult(result)
   }
@@ -380,7 +439,7 @@ export class McpClient {
       const t = new StdioClientTransport({
         command: this.config.command,
         args: this.config.args,
-        env: this.config.env,
+        env: buildStdioServerEnv(this.config.env),
         cwd: this.config.cwd,
         // Pipe stderr so we can capture diagnostics. Default "inherit"
         // would dump the child's noise into the parent CLI's terminal,

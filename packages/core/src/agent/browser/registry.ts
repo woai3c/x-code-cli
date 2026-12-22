@@ -6,10 +6,10 @@
 // tool set stays out of the main system prompt and every unrelated agent. The
 // root can only reach it through its narrow browserVisualCheck orchestrator.
 //
-// The server (and its browser) is spawned lazily on first browser task and
-// cached for the session, so repeat checks/interactions reuse it. It is a
-// stdio subprocess; the CLI's gracefulShutdown calls shutdownBrowserMcp so the
-// browser exits with the CLI.
+// By default (`mode: 'attach'`), X-Code connects to the user's already-open
+// Chrome or Edge browser via remote debugging so existing signed-in sessions
+// (SSO, cookies, 2FA) are reused without opening a blank browser. Disconnecting
+// an attached CDP session closes only the WebSocket — never the user's browser.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -20,6 +20,7 @@ import { McpPermissionStore } from '../../mcp/permissions.js'
 import { McpRegistry, connectOneServer } from '../../mcp/registry.js'
 import type { McpServerConfig, McpToolEntry } from '../../mcp/types.js'
 import { debugLog, errorMessage } from '../../utils/index.js'
+import { browserChannelLabel, formatAttachSetupHint, probeRunningBrowser } from './detect.js'
 import { sanitizeBrowserDiagnostic } from './diagnostics.js'
 import { acquireBrowserProfileLease } from './profile-lease.js'
 
@@ -29,27 +30,125 @@ import { acquireBrowserProfileLease } from './profile-lease.js'
  *  writeFile / edit) and, in testing, the model kept falling into it to brute-
  *  force tasks instead of using the snapshot/screenshot tools. The visual-check
  *  orchestrator uses one hard-coded invocation privately to close its stable
- *  Playwright Page handle; no model or page content can supply that code.
- *  (Comparable CLIs gate page-script execution behind confirmation rather than
- *  exposing a raw code-runner — see SENSITIVE_BROWSER_TOOLS.) */
+ *  Playwright Page handle; no model or page content can supply that code. */
 const EXCLUDED_BROWSER_TOOLS = new Set(['browser_run_code_unsafe'])
+/** When attached to the user's running browser (CDP or extension), also hide
+ *  `browser_close` so the agent cannot disconnect the shared session or try to
+ *  tear down the browser context. */
+const ATTACHED_EXCLUDED_BROWSER_TOOLS = new Set(['browser_run_code_unsafe', 'browser_close'])
 const PRIVATE_BROWSER_CODE_TOOL = 'browser_run_code_unsafe'
 const TAB_CLEANUP_MARKER = '__X_CODE_VISUAL_TAB_CLEANUP__:'
 const TAB_PREPARED_MARKER = '__X_CODE_VISUAL_TAB_PREPARED__:'
 const TAB_OWNED_MARKER = '__X_CODE_VISUAL_TAB_OWNED__:'
 
-/** Browser tools that stay available but are NOT pre-approved, so each call
- *  prompts the user. `browser_evaluate` runs arbitrary JavaScript in the
- *  (untrusted) page: it can read cookies / localStorage and issue requests as
- *  the logged-in page, so a page-injected instruction could turn it into a data
- *  exfiltration step. That's worth a per-call confirmation even though the
- *  browser agent is opt-in — routine navigate/click/snapshot/screenshot stay
- *  pre-approved, so only this one prompts. (The flailing-stall we saw came from
- *  the agent over-using evaluate on a vague task; the "match effort to the task"
- *  prompt guidance curbs that, so the prompt fires rarely.) The truly dangerous
- *  `browser_run_code_unsafe` — raw Node/fs — is EXCLUDED entirely, not gated. */
-const SENSITIVE_BROWSER_TOOLS = new Set(['browser_evaluate'])
-export const PLAYWRIGHT_MCP_PACKAGE = '@playwright/mcp@0.0.79'
+/** Browser tools that stay available but are NOT pre-approved and require
+ *  per-call confirmation on "yes". `browser_evaluate` runs arbitrary JS in the
+ *  page (can read cookies/localStorage and issue authenticated requests);
+ *  `browser_file_upload` can read local files and send them to a remote page. */
+const SENSITIVE_BROWSER_TOOLS = new Set(['browser_evaluate', 'browser_file_upload'])
+const REDACTED_URL_PARAMS =
+  'access_token,api_key,auth,authorization,code,cookie,credential,jwt,key,password,passwd,secret,session,sessionid,signature,token'
+export const PLAYWRIGHT_MCP_VERSION = '0.0.88'
+export const PLAYWRIGHT_MCP_PACKAGE = `@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}`
+
+const NPM_BOOTSTRAP_ENV_KEYS = [
+  'npm_config_registry',
+  'NPM_CONFIG_REGISTRY',
+  'npm_config_cache',
+  'NPM_CONFIG_CACHE',
+  'TMPDIR',
+] as const
+
+export type BrowserLaunchMode = 'attached' | 'extension' | 'managed' | 'isolated' | 'custom'
+export type BrowserUsePurpose = 'interactive' | 'visual-check'
+
+export interface GetBrowserMcpOptions {
+  purpose?: BrowserUsePurpose
+  onProgress?: (message: string) => void
+}
+
+export interface BrowserMcpStatus {
+  connected: boolean
+  launchMode?: BrowserLaunchMode
+  attachedChannel?: string
+  cdpEndpoint?: string
+  fallbackFromAttach?: boolean
+  toolCount?: number
+}
+
+export interface BrowserServerConfigOverrides {
+  launchMode?: BrowserLaunchMode
+  cdpEndpoint?: string
+  forceHeadless?: boolean
+  /** Verified local cli.js path for the exact pinned @playwright/mcp release.
+   *  When supplied, launches directly via Node with zero npx network calls. */
+  cachedCliPath?: string
+}
+
+/** Locate an already-cached exact-version `@playwright/mcp` CLI entrypoint in
+ *  the local npm `_npx` cache. Running it directly via `node` avoids `npx`'s
+ *  per-invocation registry revalidation request (which hangs behind proxies or
+ *  when offline) and cuts startup from seconds to ~200 ms. */
+export function resolveCachedPlaywrightMcpCli(
+  options: {
+    cacheDir?: string
+    homedir?: string
+    env?: NodeJS.ProcessEnv
+    platform?: NodeJS.Platform
+  } = {},
+): string | undefined {
+  const platform = options.platform ?? process.platform
+  const home = options.homedir ?? os.homedir()
+  const env = options.env ?? process.env
+  const candidates: string[] = []
+  if (options.cacheDir) candidates.push(options.cacheDir)
+  if (env.npm_config_cache) candidates.push(env.npm_config_cache)
+  if (env.NPM_CONFIG_CACHE) candidates.push(env.NPM_CONFIG_CACHE)
+  if (platform === 'win32') {
+    candidates.push(path.join(env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local'), 'npm-cache'))
+  } else {
+    candidates.push(path.join(home, '.npm'))
+  }
+
+  const seen = new Set<string>()
+  for (const cacheRoot of candidates) {
+    if (!cacheRoot || seen.has(cacheRoot)) continue
+    seen.add(cacheRoot)
+    const npxDir = path.join(cacheRoot, '_npx')
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(npxDir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const pkgDir = path.join(npxDir, entry.name, 'node_modules', '@playwright', 'mcp')
+      const pkgJsonPath = path.join(pkgDir, 'package.json')
+      const cliPath = path.join(pkgDir, 'cli.js')
+      const corePkgPath = path.join(npxDir, entry.name, 'node_modules', 'playwright-core', 'package.json')
+      try {
+        const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8')) as { name?: unknown; version?: unknown }
+        if (pkg.name !== '@playwright/mcp' || pkg.version !== PLAYWRIGHT_MCP_VERSION) continue
+        if (fs.statSync(cliPath).isFile() && fs.statSync(corePkgPath).isFile()) {
+          return cliPath
+        }
+      } catch {
+        // Ignore incomplete or unreadable cache entries.
+      }
+    }
+  }
+  return undefined
+}
+
+function npmBootstrapEnv(sourceEnv: NodeJS.ProcessEnv = process.env): Record<string, string> | undefined {
+  const env: Record<string, string> = {}
+  for (const key of NPM_BOOTSTRAP_ENV_KEYS) {
+    const val = sourceEnv[key]?.trim()
+    if (val && !val.startsWith('()')) env[key] = val
+  }
+  return Object.keys(env).length > 0 ? env : undefined
+}
 
 let managedOutputDirectory: string | undefined
 
@@ -66,6 +165,16 @@ function browserOutputDirectory(): string {
   return managedOutputDirectory
 }
 
+function inferServerLaunchMode(cfg: BrowserConfig, overrides?: BrowserServerConfigOverrides): BrowserLaunchMode {
+  if (cfg.command) return 'custom'
+  if (overrides?.launchMode) return overrides.launchMode
+  if (overrides?.cdpEndpoint || cfg.cdpEndpoint) return 'attached'
+  if (cfg.mode === 'extension') return 'extension'
+  if (cfg.mode === 'managed') return 'managed'
+  if (cfg.mode === 'isolated') return 'isolated'
+  return 'attached'
+}
+
 /** Build the stdio config that launches the browser MCP. A `command` override
  *  wins (advanced: offline / pinned version / custom server). Otherwise default
  *  to a tested, pinned @playwright/mcp release so an automatic visual check
@@ -76,35 +185,69 @@ function browserOutputDirectory(): string {
  *  Unless cfg.vision is false, `--caps vision` adds coordinate-mouse tools on
  *  top of the accessibility tree (browser_take_screenshot itself is core). A
  *  command override owns its complete argv and therefore ignores this setting. */
-export function buildBrowserServerConfig(cfg: BrowserConfig): McpServerConfig {
+export function buildBrowserServerConfig(
+  cfg: BrowserConfig,
+  overrides?: BrowserServerConfigOverrides,
+): McpServerConfig {
   // Generous first-connect timeout: a cold npx may download @playwright/mcp and
-  // then launch a browser, well past the 30 s default.
+  // then launch or attach to a browser (including a Chrome allow prompt).
   const timeout = 120_000
   if (cfg.command) {
     return { command: cfg.command, args: cfg.args ?? [], timeout }
   }
-  const args = ['-y', PLAYWRIGHT_MCP_PACKAGE, '--browser', cfg.browser ?? 'chrome']
-  if (cfg.headless) args.push('--headless')
+  const launchMode = inferServerLaunchMode(cfg, overrides)
+  const mcpArgs: string[] = []
+
+  if (launchMode === 'attached') {
+    const endpoint = overrides?.cdpEndpoint ?? cfg.cdpEndpoint ?? `remote-debugging://${cfg.browser ?? 'chrome'}`
+    mcpArgs.push('--cdp-endpoint', endpoint)
+  } else if (launchMode === 'extension') {
+    mcpArgs.push(
+      '--extension',
+      '--browser',
+      cfg.browser ?? 'chrome',
+      '--session-name',
+      'X-Code',
+      '--session-color',
+      'blue',
+    )
+    if (cfg.profileDirName) mcpArgs.push('--profile-dir-name', cfg.profileDirName)
+  } else {
+    mcpArgs.push('--browser', cfg.browser ?? 'chrome')
+    if (launchMode === 'isolated') mcpArgs.push('--isolated')
+    if (overrides?.forceHeadless || cfg.headless) mcpArgs.push('--headless')
+    // Bound the viewport so a (non-fullPage) screenshot has a capped resolution.
+    // Vision-model token cost scales with image DIMENSIONS, not bytes, so a small
+    // viewport is the cheapest lever against runaway screenshot tokens.
+    mcpArgs.push('--viewport-size', cfg.viewport ?? '1280,800')
+  }
+
+  // Prevent untrusted pages from registering WebMCP tools into our session,
+  // redact common secret query/fragment parameters before responses leave MCP,
+  // and render saved snapshot/log paths as absolute paths (works across drives
+  // on Windows and avoids awkward `../../../../` traversal links).
+  mcpArgs.push('--no-webmcp', '--redact-url-params', REDACTED_URL_PARAMS, '--file-paths', 'absolute')
+
   // Keep the server capability stable across active-model changes. Coordinate
   // tools stay private and are filtered out of a browser agent that has no way
   // to interpret screenshots; launching the superset avoids restarting Chrome
   // (and losing tabs) after a later switch to a vision-capable model.
-  if (cfg.vision !== false) args.push('--caps', 'vision')
-  // Bound the viewport so a (non-fullPage) screenshot has a capped resolution.
-  // Vision-model token cost scales with image DIMENSIONS, not bytes, so a small
-  // viewport is the cheapest lever against runaway screenshot tokens. 1280x800
-  // fits the typical above-the-fold layout; the agent scrolls for more rather
-  // than taking a giant fullPage shot.
-  args.push('--viewport-size', cfg.viewport ?? '1280,800')
+  if (cfg.vision !== false) mcpArgs.push('--caps', 'vision')
+
   // Saved screenshots / traces go to a temp dir, not the default `.playwright-mcp/`
-  // under the CLI's cwd (which litters the user's repo). The agent is told to
-  // screenshot WITHOUT a filename (inline image) anyway, so this only catches
-  // the occasional explicit save.
-  args.push('--output-dir', browserOutputDirectory())
-  if (process.platform === 'win32') {
-    return { command: 'cmd', args: ['/c', 'npx', ...args], timeout }
+  // under the CLI's cwd (which litters the user's repo).
+  mcpArgs.push('--output-dir', browserOutputDirectory())
+
+  if (overrides?.cachedCliPath) {
+    return { command: process.execPath, args: [overrides.cachedCliPath, ...mcpArgs], timeout }
   }
-  return { command: 'npx', args, timeout }
+
+  const npxArgs = ['--prefer-offline', '-y', PLAYWRIGHT_MCP_PACKAGE, ...mcpArgs]
+  const env = npmBootstrapEnv()
+  if (process.platform === 'win32') {
+    return { command: 'cmd', args: ['/c', 'npx', ...npxArgs], ...(env ? { env } : {}), timeout }
+  }
+  return { command: 'npx', args: npxArgs, ...(env ? { env } : {}), timeout }
 }
 
 export interface BrowserMcp {
@@ -114,6 +257,15 @@ export interface BrowserMcp {
   toolCount: number
   /** True when the connected server actually exposed coordinate vision tools. */
   vision: boolean
+  /** Resolved connection mode for this live session. */
+  launchMode: BrowserLaunchMode
+  /** Channel name when attached via `remote-debugging://<channel>`. */
+  attachedChannel?: string
+  /** Resolved CDP endpoint when attached via CDP. */
+  cdpEndpoint?: string
+  /** True when attach was requested/defaulted and this connection fell back to
+   *  an isolated/managed browser (e.g. headless visual-check fallback). */
+  fallbackFromAttach?: boolean
   /** Synchronous lifecycle probe used at the cache boundary to close the
    *  remaining event-loop gap between connection setup and promise adoption. */
   isLive(): boolean
@@ -135,6 +287,9 @@ export interface BrowserVisualCleanup {
 }
 
 let cached: BrowserMcp | null = null
+function currentCachedBrowser(): BrowserMcp | null {
+  return cached
+}
 let generation = 0
 const profileReleases = new WeakMap<BrowserMcp, () => Promise<void>>()
 const pendingProfileReleases = new Set<Promise<void>>()
@@ -147,18 +302,29 @@ interface BrowserConnectAttempt {
 
 let connecting: BrowserConnectAttempt | null = null
 
-function browserFailure(error: string): BrowserMcp {
+interface ResolvedLaunchPlan {
+  launchMode: BrowserLaunchMode
+  serverConfig: McpServerConfig
+  fallbackServerConfig?: McpServerConfig
+  needsProfileLease: boolean
+  attachedChannel?: string
+  cdpEndpoint?: string
+  fallbackFromAttach?: boolean
+}
+
+function browserFailure(error: string, launchMode: BrowserLaunchMode = 'attached'): BrowserMcp {
   return {
     ok: false,
     registry: new McpRegistry({ servers: [], tools: [], resources: [] }),
     permissions: new McpPermissionStore(),
     toolCount: 0,
     vision: false,
+    launchMode,
     isLive: () => false,
     prepareVisualCheck: async () => false,
     markVisualCheckTab: async () => false,
     finishVisualCheck: async () => ({ closed: false }),
-    error: sanitizeBrowserDiagnostic(error, 1_000, 'Browser unavailable'),
+    error: sanitizeBrowserDiagnostic(error, 1_200, 'Browser unavailable'),
   }
 }
 
@@ -220,15 +386,203 @@ async function closeBrowser(browser: BrowserMcp): Promise<void> {
   await releaseBrowserProfile(browser)
 }
 
+function buildManagedServerConfigs(
+  cfg: BrowserConfig,
+  overrides: Omit<BrowserServerConfigOverrides, 'cachedCliPath'>,
+): { serverConfig: McpServerConfig; fallbackServerConfig?: McpServerConfig } {
+  const cachedCliPath = resolveCachedPlaywrightMcpCli()
+  if (cachedCliPath) {
+    return {
+      serverConfig: buildBrowserServerConfig(cfg, { ...overrides, cachedCliPath }),
+      fallbackServerConfig: buildBrowserServerConfig(cfg, overrides),
+    }
+  }
+  return { serverConfig: buildBrowserServerConfig(cfg, overrides) }
+}
+
+async function resolveBrowserLaunchPlan(
+  cfg: BrowserConfig,
+  purpose: BrowserUsePurpose,
+  abortSignal: AbortSignal,
+  onProgress?: (message: string) => void,
+): Promise<{ ok: true; plan: ResolvedLaunchPlan } | { ok: false; error: string }> {
+  if (cfg.command) {
+    return {
+      ok: true,
+      plan: {
+        launchMode: 'custom',
+        serverConfig: buildBrowserServerConfig(cfg),
+        needsProfileLease: false,
+      },
+    }
+  }
+
+  if (cfg.cdpEndpoint) {
+    return {
+      ok: true,
+      plan: {
+        launchMode: 'attached',
+        cdpEndpoint: cfg.cdpEndpoint,
+        ...buildManagedServerConfigs(cfg, { launchMode: 'attached', cdpEndpoint: cfg.cdpEndpoint }),
+        needsProfileLease: false,
+      },
+    }
+  }
+
+  const mode = cfg.mode ?? 'attach'
+  if (mode === 'managed') {
+    return {
+      ok: true,
+      plan: {
+        launchMode: 'managed',
+        ...buildManagedServerConfigs(cfg, { launchMode: 'managed' }),
+        needsProfileLease: true,
+      },
+    }
+  }
+
+  if (mode === 'isolated') {
+    return {
+      ok: true,
+      plan: {
+        launchMode: 'isolated',
+        ...buildManagedServerConfigs(cfg, { launchMode: 'isolated' }),
+        needsProfileLease: false,
+      },
+    }
+  }
+
+  if (mode === 'extension') {
+    return {
+      ok: true,
+      plan: {
+        launchMode: 'extension',
+        ...buildManagedServerConfigs(cfg, { launchMode: 'extension' }),
+        needsProfileLease: false,
+      },
+    }
+  }
+
+  // `attach` (default) or `auto`: probe for an already-open Chrome/Edge with
+  // remote debugging enabled so we reuse the user's real signed-in sessions.
+  onProgress?.('Checking for an open browser with remote debugging...')
+  const probe = await probeRunningBrowser({
+    preferredChannel: cfg.browser,
+    abortSignal,
+  })
+  if (abortSignal.aborted) throw abortReason(abortSignal)
+
+  if (probe.detected) {
+    return {
+      ok: true,
+      plan: {
+        launchMode: 'attached',
+        attachedChannel: probe.detected.channel,
+        cdpEndpoint: probe.detected.cdpEndpoint,
+        ...buildManagedServerConfigs(cfg, {
+          launchMode: 'attached',
+          cdpEndpoint: probe.detected.cdpEndpoint,
+        }),
+        needsProfileLease: false,
+      },
+    }
+  }
+
+  if (mode === 'attach') {
+    if (purpose === 'visual-check') {
+      return {
+        ok: true,
+        plan: {
+          launchMode: 'isolated',
+          fallbackFromAttach: true,
+          ...buildManagedServerConfigs(cfg, { launchMode: 'isolated', forceHeadless: true }),
+          needsProfileLease: false,
+        },
+      }
+    }
+    return {
+      ok: false,
+      error: formatAttachSetupHint({
+        channel: cfg.browser,
+        staleChannels: probe.staleChannels,
+        unsupportedChannel: probe.unsupportedChannel,
+      }),
+    }
+  }
+
+  // `auto`: fall back to managed (or isolated headless for visual-check if managed is busy).
+  return {
+    ok: true,
+    plan: {
+      launchMode: 'managed',
+      fallbackFromAttach: true,
+      ...buildManagedServerConfigs(cfg, { launchMode: 'managed' }),
+      needsProfileLease: true,
+    },
+  }
+}
+
+/** Snapshot of the current cached managed/attached browser connection. */
+export function getBrowserMcpStatus(): BrowserMcpStatus {
+  if (!cached || !cached.ok || !cached.isLive()) return { connected: false }
+  return {
+    connected: true,
+    launchMode: cached.launchMode,
+    ...(cached.attachedChannel ? { attachedChannel: cached.attachedChannel } : {}),
+    ...(cached.cdpEndpoint ? { cdpEndpoint: cached.cdpEndpoint } : {}),
+    ...(cached.fallbackFromAttach ? { fallbackFromAttach: true } : {}),
+    toolCount: cached.toolCount,
+  }
+}
+
 /** Connect to the browser MCP and return its private registry + permission
  *  store for the visual check or browser sub-agent. Caches a live connection
- *  for the session, but de-dups concurrent first-acquires and
- *  self-heals: if the browser/server connection drops (user closes Chrome,
- *  crash) the cache is invalidated so the next acquire reconnects. A failed
- *  connect is NOT cached, so a retry works after the user fixes setup. */
-export async function getBrowserMcp(abortSignal?: AbortSignal): Promise<BrowserMcp> {
+ *  for the session, de-dups concurrent first-acquires, and self-heals when the
+ *  browser/server connection drops. A failed connect is NOT cached. */
+export async function getBrowserMcp(
+  abortSignal?: AbortSignal,
+  options: GetBrowserMcpOptions = {},
+): Promise<BrowserMcp> {
   if (abortSignal?.aborted) throw abortReason(abortSignal)
-  if (cached) return cached
+  const purpose = options.purpose ?? 'interactive'
+
+  if (cached && !cached.isLive()) {
+    const stale = cached
+    cached = null
+    await closeBrowser(stale)
+  }
+
+  if (cached) {
+    if (!cached.fallbackFromAttach) return cached
+    // A visual-check fallback (headless isolated) must never be handed to an
+    // interactive `attach` session; also allow upgrading to an attached browser
+    // once the user turns on remote debugging mid-session.
+    const browserConfig = loadUserConfig().browser ?? {}
+    const mode = browserConfig.mode ?? 'attach'
+    if (!browserConfig.command && !browserConfig.cdpEndpoint && (mode === 'attach' || mode === 'auto')) {
+      const probe = await probeRunningBrowser({ preferredChannel: browserConfig.browser, abortSignal })
+      if (abortSignal?.aborted) throw abortReason(abortSignal)
+      if (probe.detected) {
+        const previous = cached
+        cached = null
+        await closeBrowser(previous)
+      } else if (purpose === 'interactive' && mode === 'attach') {
+        return browserFailure(
+          formatAttachSetupHint({
+            channel: browserConfig.browser,
+            staleChannels: probe.staleChannels,
+            unsupportedChannel: probe.unsupportedChannel,
+          }),
+          'attached',
+        )
+      } else {
+        return cached
+      }
+    } else {
+      return cached
+    }
+  }
+
   // A dropped stdio connection releases its profile asynchronously from the
   // SDK's onClose callback. Do not let an immediate self-heal race that unlink.
   if (pendingProfileReleases.size > 0) {
@@ -247,7 +601,8 @@ export async function getBrowserMcp(abortSignal?: AbortSignal): Promise<BrowserM
     await stale.promise
     if (connecting === stale) connecting = null
     if (abortSignal?.aborted) throw abortReason(abortSignal)
-    if (cached) return cached
+    const refreshed = currentCachedBrowser()
+    if (refreshed && !refreshed.fallbackFromAttach) return refreshed
   }
 
   let attempt = connecting
@@ -257,7 +612,7 @@ export async function getBrowserMcp(abortSignal?: AbortSignal): Promise<BrowserM
     const created = {} as BrowserConnectAttempt
     created.controller = controller
     created.waiters = 0
-    created.promise = connectBrowser(controller.signal)
+    created.promise = connectBrowser(controller.signal, purpose, options.onProgress)
       .then(async (value) => {
         if (attemptGeneration !== generation || controller.signal.aborted) {
           await closeBrowser(value)
@@ -299,23 +654,78 @@ export async function getBrowserMcp(abortSignal?: AbortSignal): Promise<BrowserM
   }
 }
 
-async function connectBrowser(abortSignal: AbortSignal): Promise<BrowserMcp> {
+function progressMessageForPlan(plan: ResolvedLaunchPlan): string {
+  if (plan.launchMode === 'attached') {
+    const target = plan.attachedChannel ? browserChannelLabel(plan.attachedChannel) : (plan.cdpEndpoint ?? 'browser')
+    return `Connecting to open ${target} (check browser for Allow prompt if shown)...`
+  }
+  if (plan.launchMode === 'extension') {
+    return 'Connecting via Playwright Browser Extension (approve tab group in browser)...'
+  }
+  if (plan.launchMode === 'isolated' && plan.fallbackFromAttach) {
+    return 'Starting temporary headless browser for local visual check...'
+  }
+  return 'Starting Playwright MCP browser (first run may take ~20s)...'
+}
+
+async function connectBrowser(
+  abortSignal: AbortSignal,
+  purpose: BrowserUsePurpose,
+  onProgress?: (message: string) => void,
+): Promise<BrowserMcp> {
   const browserConfig = loadUserConfig().browser ?? {}
-  const profileLease = browserConfig.command ? undefined : await acquireBrowserProfileLease(browserConfig)
+  const resolved = await resolveBrowserLaunchPlan(browserConfig, purpose, abortSignal, onProgress)
+  if (!resolved.ok) return browserFailure(resolved.error, 'attached')
+
+  let { plan } = resolved
+  let profileLease: { release: () => Promise<void> } | undefined
+  if (plan.needsProfileLease) {
+    try {
+      profileLease = await acquireBrowserProfileLease(browserConfig)
+    } catch (err) {
+      // In `auto` visual-check mode, fall back cleanly to headless isolated
+      // instead of failing when another xc session holds the managed profile.
+      if (purpose === 'visual-check' && plan.fallbackFromAttach) {
+        plan = {
+          launchMode: 'isolated',
+          fallbackFromAttach: true,
+          ...buildManagedServerConfigs(browserConfig, { launchMode: 'isolated', forceHeadless: true }),
+          needsProfileLease: false,
+        }
+      } else {
+        throw err
+      }
+    }
+  }
   let releasePromise: Promise<void> | undefined
   const releaseProfile = () => (releasePromise ??= profileLease?.release() ?? Promise.resolve())
 
   try {
-    const config = buildBrowserServerConfig(browserConfig)
-    const result = await connectOneServer('browser', config, undefined, undefined, abortSignal)
+    onProgress?.(progressMessageForPlan(plan))
+    let activeConfig = plan.serverConfig
+    let result = await connectOneServer('browser', activeConfig, undefined, undefined, abortSignal)
+    if (
+      (result.server.status.kind === 'failed' || result.tools.length === 0) &&
+      plan.fallbackServerConfig &&
+      !abortSignal.aborted
+    ) {
+      debugLog('browser.cached-cli-fallback', 'cached Playwright MCP launch failed; retrying via npx')
+      await result.server.client.close().catch(() => undefined)
+      activeConfig = plan.fallbackServerConfig
+      result = await connectOneServer('browser', activeConfig, undefined, undefined, abortSignal)
+    }
 
     // Name-mangle the server's tools the same way the loader does on boot.
     // Dangerous tools are dropped here, by raw name, so they never enter the
     // registry regardless of how the callable name is mangled.
+    const excludedTools =
+      plan.launchMode === 'attached' || plan.launchMode === 'extension'
+        ? ATTACHED_EXCLUDED_BROWSER_TOOLS
+        : EXCLUDED_BROWSER_TOOLS
     const tools: McpToolEntry[] = []
     const taken = new Set<string>()
     for (const t of result.tools) {
-      if (EXCLUDED_BROWSER_TOOLS.has(t.name)) continue
+      if (excludedTools.has(t.name)) continue
       const callable = buildCallableName('browser', t.name, taken)
       taken.add(callable)
       tools.push({
@@ -339,23 +749,24 @@ async function connectBrowser(abortSignal: AbortSignal): Promise<BrowserMcp> {
       debugLog('browser.connect-failed', `${reason}${tail}`)
       await result.server.client.close().catch(() => undefined)
       await releaseProfile()
-      // Don't cache the failure: a retry after the user installs Chrome / fixes
-      // npx should work without a CLI restart.
-      return browserFailure(`${reason}${tail}`)
+      return browserFailure(`${reason}${tail}`, plan.launchMode)
     }
 
     const registry = new McpRegistry({
       servers: [result.server],
       tools,
       resources: [...result.resources],
-      configs: new Map([['browser', config]]),
+      configs: new Map([['browser', activeConfig]]),
     })
     // Enabling the interactive browser agent is consent for routine navigation.
-    // These permissions are used only by that sub-agent; the root visual check
-    // calls a fixed, narrow sequence directly and cannot select arbitrary tools.
+    // Sensitive tools stay unapproved and marked per-call-only so "Yes" covers
+    // only one invocation instead of unlocking the rest of the session.
     const permissions = new McpPermissionStore()
     for (const t of tools) {
-      if (SENSITIVE_BROWSER_TOOLS.has(t.rawName)) continue
+      if (SENSITIVE_BROWSER_TOOLS.has(t.rawName)) {
+        permissions.markPerCallOnly(t.callableName)
+        continue
+      }
       permissions.approveForSession(t.callableName)
     }
 
@@ -366,6 +777,10 @@ async function connectBrowser(abortSignal: AbortSignal): Promise<BrowserMcp> {
       permissions,
       toolCount: tools.length,
       vision: tools.some((tool) => tool.rawName.startsWith('browser_mouse_')),
+      launchMode: plan.launchMode,
+      ...(plan.attachedChannel ? { attachedChannel: plan.attachedChannel } : {}),
+      ...(plan.cdpEndpoint ? { cdpEndpoint: plan.cdpEndpoint } : {}),
+      ...(plan.fallbackFromAttach ? { fallbackFromAttach: true } : {}),
       isLive: () => connectionLive,
       prepareVisualCheck: async (ownerId, signal) => {
         if (!result.tools.some((tool) => tool.name === PRIVATE_BROWSER_CODE_TOOL)) return false
@@ -461,7 +876,7 @@ async function connectBrowser(abortSignal: AbortSignal): Promise<BrowserMcp> {
     if (!observingLiveConnection) {
       await result.server.client.close().catch(() => undefined)
       await releaseBrowserProfile(value)
-      return browserFailure('Browser connection closed during startup; retry to reconnect')
+      return browserFailure('Browser connection closed during startup; retry to reconnect', plan.launchMode)
     }
     return value
   } catch (err) {
@@ -470,8 +885,9 @@ async function connectBrowser(abortSignal: AbortSignal): Promise<BrowserMcp> {
   }
 }
 
-/** Close the browser MCP subprocess (and its browser). Wired into the CLI's
- *  gracefulShutdown; idempotent. */
+/** Close the browser MCP subprocess (disconnects CDP when attached — never
+ *  terminates the user's running browser — or closes the managed browser).
+ *  Wired into the CLI's gracefulShutdown; idempotent. */
 export async function shutdownBrowserMcp(): Promise<void> {
   generation++
   const attempt = connecting

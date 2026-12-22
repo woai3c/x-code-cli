@@ -413,7 +413,10 @@ async function main() {
     }
   }
 
-  const subAgentRegistry = await createSubAgentRegistry({ extraDirs: pluginIntegration.agentsDirs })
+  const subAgentRegistry = await createSubAgentRegistry({
+    extraDirs: pluginIntegration.agentsDirs,
+    ...(argv.browser ? { includeBrowser: true } : {}),
+  })
   const skillRegistry = await createSkillRegistry({ cwd: process.cwd(), extraDirs: pluginIntegration.skillsDirs })
   const commandRegistry = await createCommandRegistry({ extraDirs: pluginIntegration.commandsDirs })
 

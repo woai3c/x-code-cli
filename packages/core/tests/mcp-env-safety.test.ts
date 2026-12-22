@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { buildStdioServerEnv } from '../src/mcp/client.js'
 import { UnsafeEnvError, assertSafeEnv } from '../src/mcp/env-safety.js'
 
 describe('assertSafeEnv', () => {
@@ -68,5 +69,42 @@ describe('assertSafeEnv', () => {
       expect(err).toBeInstanceOf(UnsafeEnvError)
       expect((err as UnsafeEnvError).key).toBe('NODE_OPTIONS')
     }
+  })
+})
+
+describe('buildStdioServerEnv', () => {
+  it('forwards terminal proxy vars with loopback NO_PROXY while letting explicit server env win', () => {
+    const env = buildStdioServerEnv(
+      { CUSTOM_KEY: '1', HTTPS_PROXY: 'http://override:8080' },
+      {
+        http_proxy: 'http://127.0.0.1:7897',
+        HTTPS_PROXY: 'http://127.0.0.1:7897',
+        NO_PROXY: 'corp.internal',
+        SECRET_TOKEN: 'must-not-leak',
+      },
+    )
+
+    expect(env).toEqual({
+      http_proxy: 'http://127.0.0.1:7897',
+      HTTPS_PROXY: 'http://override:8080',
+      NO_PROXY: 'corp.internal,localhost,127.0.0.1,::1',
+      no_proxy: 'corp.internal,localhost,127.0.0.1,::1',
+      CUSTOM_KEY: '1',
+    })
+    expect(env).not.toHaveProperty('SECRET_TOKEN')
+  })
+
+  it('deduplicates loopback hosts when NO_PROXY already includes them', () => {
+    const env = buildStdioServerEnv(undefined, {
+      HTTPS_PROXY: 'http://127.0.0.1:7897',
+      NO_PROXY: 'localhost,127.0.0.1,corp.internal',
+    })
+
+    expect(env?.NO_PROXY).toBe('localhost,127.0.0.1,corp.internal,::1')
+    expect(env?.no_proxy).toBe('localhost,127.0.0.1,corp.internal,::1')
+  })
+
+  it('returns undefined when neither proxy nor explicit config env is present', () => {
+    expect(buildStdioServerEnv(undefined, { HOME: '/tmp', PATH: '/usr/bin' })).toBeUndefined()
   })
 })
