@@ -1,3 +1,9 @@
+## v0.6.9 (2026-12-22)
+
+### Features
+
+- default to open-browser attach and harden browser use (9bc0d7b)
+
 ## v0.6.8 (2026-12-21)
 
 ### Features
